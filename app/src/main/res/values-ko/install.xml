@@ -1,0 +1,7 @@
+<resources>
+    <string name="install_replace">교체</string>
+    <string name="install_replace_question">기존 파일 “%1$s”을(를) 교체할까요? 현재 내용이 사라집니다.</string>
+    <string name="install_conflict">대상이 변경되었습니다. 다시 선택해 주세요.</string>
+    <string name="install_review_targets">교체할 사전·배열 파일명 보기</string>
+    <string name="install_restore_targets">복원 시 교체되는 파일\n%1$s</string>
+</resources>

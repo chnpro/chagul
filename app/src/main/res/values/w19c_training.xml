@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w19c_training_export_warning">Exported files may include typed text, touch coordinates and key events.</string>
+</resources>

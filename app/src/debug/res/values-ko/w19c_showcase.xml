@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w19c_png_title">투명 키보드 내보내기</string>
+    <string name="w19c_png_description">다음에 표시되는 키보드를 투명 배경 PNG로 저장합니다. 단어 추천과 클립보드 내용이 포함될 수 있습니다.</string>
+    <string name="w19c_png_missing">먼저 키보드를 표시하세요.</string>
+    <string name="w19c_png_chooser">투명 키보드 이미지 공유</string>
+    <string name="w19c_png_share">PNG 공유</string>
+</resources>

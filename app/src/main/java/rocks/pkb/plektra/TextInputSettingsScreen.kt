@@ -1,0 +1,739 @@
+package rocks.pkb.plektra
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import rocks.pkb.plektra.R
+import rocks.pkb.plektra.core.Punctuation
+
+/**
+ * Text Input settings screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TextInputSettingsScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onNavModeSettingsClick: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    // A child launched from a highlighted row has no parent extra after the URI is cleared.
+    var showTextExpansion by rememberSaveable {
+        mutableStateOf(settingsChild(context, "text") == "expansion" || settingsChild(context, "snippets") == "manage")
+    }
+    val linkedSetting = LocalSettingHighlightId.current
+    LaunchedEffect(linkedSetting) {
+        if (linkedSetting != null) {
+            showTextExpansion = linkedSetting.startsWith("text_expansion.")
+        }
+    }
+
+    var autoCapitalizeFirstLetter by remember {
+        mutableStateOf(SettingsManager.getAutoCapitalizeFirstLetter(context))
+    }
+
+    var autoCapitalizeAfterPeriod by remember {
+        mutableStateOf(SettingsManager.getAutoCapitalizeAfterPeriod(context))
+    }
+
+    var autoCapitalizeRespectManualShiftOff by remember {
+        mutableStateOf(SettingsManager.getAutoCapitalizeRespectManualShiftOff(context))
+    }
+
+    var autoCapitalizeRestrictedFields by remember {
+        mutableStateOf(SettingsManager.getAutoCapitalizeRestrictedFields(context))
+    }
+
+    var doubleSpaceToPeriod by remember {
+        mutableStateOf(SettingsManager.getDoubleSpaceToPeriod(context))
+    }
+    var hangulDoubleTap by remember { mutableStateOf(SettingsManager.getHangulDoubleTapEnabled(context)) }
+    var hangulInterval by remember { mutableLongStateOf(SettingsManager.getHangulDoubleTapIntervalMs(context)) }
+
+    var spacedHyphenToEnDash by remember {
+        mutableStateOf(SettingsManager.getSpacedHyphenToEnDash(context))
+    }
+
+    var spacedHyphenDashStyle by remember {
+        mutableStateOf(SettingsManager.getSpacedHyphenDashStyle(context))
+    }
+
+    var spacedHyphenDashExpanded by remember { mutableStateOf(false) }
+
+    var midWordQuoteToApostrophe by remember {
+        mutableStateOf(SettingsManager.getMidWordQuoteToApostrophe(context))
+    }
+
+    var commaSpace by remember {
+        mutableStateOf(SettingsManager.getCommaSpace(context))
+    }
+
+    var autoSpaceAfterSuggestion by remember {
+        mutableStateOf(SettingsManager.getAutoSpaceAfterSuggestion(context))
+    }
+
+    var autoSpacePunctuation by remember {
+        mutableStateOf(SettingsManager.getAutoSpacePunctuation(context))
+    }
+    var spaceAfterPunctuation by remember {
+        mutableStateOf(SettingsManager.getSpaceAfterPunctuation(context))
+    }
+
+    var autoSpacePunctuationDialogVisible by remember { mutableStateOf(false) }
+    var autoSpacePunctuationHelpVisible by remember { mutableStateOf(false) }
+
+    var smartQuotes by remember {
+        mutableStateOf(SettingsManager.getSmartQuotes(context))
+    }
+
+    var smartQuotesStyle by remember {
+        mutableStateOf(SettingsManager.getSmartQuotesStyle(context))
+    }
+
+    var smartQuotesExpanded by remember { mutableStateOf(false) }
+
+    var autoShowKeyboard by remember {
+        mutableStateOf(SettingsManager.getAutoShowKeyboard(context))
+    }
+    var autoShowRespectAppVisibility by remember {
+        mutableStateOf(SettingsManager.getAutoShowRespectAppVisibility(context))
+    }
+    var searchBarWaits by remember { mutableStateOf(rocks.pkb.plektra.inputmethod.SearchBarWait.isEnabled(context)) }
+
+    var experimentalSmoothCaret by remember {
+        mutableStateOf(SettingsManager.getExperimentalSmoothCaret(context))
+    }
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val granted = Settings.canDrawOverlays(context)
+        experimentalSmoothCaret = granted
+        SettingsManager.setExperimentalSmoothCaret(context, granted)
+    }
+
+
+
+    var shiftBackspaceDelete by remember {
+        mutableStateOf(SettingsManager.getShiftBackspaceDelete(context))
+    }
+
+    var altBackspaceDelete by remember {
+        mutableStateOf(SettingsManager.getAltBackspaceDelete(context))
+    }
+
+    var backspaceAtStartDelete by remember {
+        mutableStateOf(SettingsManager.getBackspaceAtStartDelete(context))
+    }
+
+    // Handle system back button
+
+
+    if (showTextExpansion) {
+        TextExpansionSettingsScreen(onBack = { context.settingsActivity().finish() })
+        return
+    }
+
+    if (autoSpacePunctuationDialogVisible) {
+        AlertDialog(
+            onDismissRequest = { autoSpacePunctuationDialogVisible = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_space_punctuation_title),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { autoSpacePunctuationHelpVisible = true }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                            contentDescription = stringResource(R.string.auto_space_punctuation_help_action)
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_space_punctuation_dialog_instruction),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_space_punctuation_character_column),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = stringResource(R.string.auto_space_punctuation_before_column),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.width(72.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.auto_space_punctuation_after_column),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.width(72.dp)
+                        )
+                    }
+                    Column {
+                        autoSpacePunctuationOptions().forEach { punctuation ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = autoSpacePunctuationLabel(punctuation),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Checkbox(
+                                    checked = punctuation in autoSpacePunctuation,
+                                    onCheckedChange = { checked ->
+                                        autoSpacePunctuation = if (checked) {
+                                            addAutoSpacePunctuation(autoSpacePunctuation, punctuation)
+                                        } else {
+                                            autoSpacePunctuation.filterNot { it == punctuation }
+                                        }
+                                        SettingsManager.setAutoSpacePunctuation(context, autoSpacePunctuation)
+                                    },
+                                    modifier = Modifier.width(72.dp)
+                                )
+                                Checkbox(
+                                    checked = punctuation in spaceAfterPunctuation,
+                                    onCheckedChange = { checked ->
+                                        spaceAfterPunctuation = if (checked) {
+                                            addAutoSpacePunctuation(spaceAfterPunctuation, punctuation)
+                                        } else {
+                                            spaceAfterPunctuation.filterNot { it == punctuation }
+                                        }
+                                        SettingsManager.setSpaceAfterPunctuation(context, spaceAfterPunctuation)
+                                    },
+                                    modifier = Modifier.width(72.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { autoSpacePunctuationDialogVisible = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        autoSpacePunctuation = Punctuation.DEFAULT_AUTO_SPACE
+                        spaceAfterPunctuation = ""
+                        SettingsManager.setAutoSpacePunctuation(context, autoSpacePunctuation)
+                        SettingsManager.setSpaceAfterPunctuation(context, spaceAfterPunctuation)
+                    }
+                ) {
+                    Text(stringResource(R.string.auto_space_punctuation_reset))
+                }
+            }
+        )
+    }
+    if (autoSpacePunctuationHelpVisible) {
+        AlertDialog(
+            onDismissRequest = { autoSpacePunctuationHelpVisible = false },
+            title = { Text(stringResource(R.string.auto_space_punctuation_help_title)) },
+            text = { Text(stringResource(R.string.auto_space_punctuation_help_text)) },
+            confirmButton = {
+                TextButton(onClick = { autoSpacePunctuationHelpVisible = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            }
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            PlektraSettingsHeader(title = stringResource(R.string.settings_category_text_input), onBack = onBack)
+        }
+    ) { paddingValues ->
+        SettingsSectionScrollColumn(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(paddingValues)
+        ) {
+            SettingsNavigationRow(
+                title = stringResource(R.string.text_expansion_title),
+                description = stringResource(R.string.text_expansion_description),
+                linkId = SettingLinkIds.TEXT_INPUT_TEXT_EXPANSION,
+                onClick = { openSettingsChild(context, "text", "expansion") }
+            )
+
+            SettingsSectionDivider(stringResource(R.string.text_input_section_capitalization))
+            SettingsSwitchRow(
+                title = stringResource(R.string.auto_capitalize_title),
+                description = stringResource(R.string.auto_capitalize_description),
+                checked = autoCapitalizeFirstLetter,
+                linkId = SettingLinkIds.TEXT_INPUT_AUTO_CAPITALIZE,
+                onCheckedChange = { enabled ->
+                    autoCapitalizeFirstLetter = enabled
+                    SettingsManager.setAutoCapitalizeFirstLetter(context, enabled)
+                }
+            )
+            AnimatedVisibility(visible = autoCapitalizeFirstLetter) {
+                Column {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.auto_capitalize_respect_manual_shift_off_title),
+                        description = stringResource(R.string.auto_capitalize_respect_manual_shift_off_description),
+                        checked = autoCapitalizeRespectManualShiftOff,
+                        dependent = true,
+                        linkId = SettingLinkIds.TEXT_INPUT_AUTO_CAPITALIZE_RESPECT_MANUAL_SHIFT_OFF,
+                        onCheckedChange = { enabled ->
+                            autoCapitalizeRespectManualShiftOff = enabled
+                            SettingsManager.setAutoCapitalizeRespectManualShiftOff(context, enabled)
+                        }
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.auto_capitalize_restricted_fields_title),
+                        description = stringResource(R.string.auto_capitalize_restricted_fields_description),
+                        checked = autoCapitalizeRestrictedFields,
+                        dependent = true,
+                        linkId = SettingLinkIds.TEXT_INPUT_AUTO_CAPITALIZE_RESTRICTED_FIELDS,
+                        onCheckedChange = { enabled ->
+                            autoCapitalizeRestrictedFields = enabled
+                            SettingsManager.setAutoCapitalizeRestrictedFields(context, enabled)
+                        }
+                    )
+                }
+            }
+            SettingsSwitchRow(
+                title = stringResource(R.string.auto_capitalize_after_period_title),
+                description = stringResource(R.string.auto_capitalize_after_period_description),
+                checked = autoCapitalizeAfterPeriod,
+                linkId = SettingLinkIds.TEXT_INPUT_AUTO_CAPITALIZE_AFTER_PERIOD,
+                onCheckedChange = { enabled ->
+                    autoCapitalizeAfterPeriod = enabled
+                    SettingsManager.setAutoCapitalizeAfterPeriod(context, enabled)
+                }
+            )
+
+            SettingsSectionDivider(stringResource(R.string.text_input_section_spacing_punctuation))
+            SettingsSwitchRow(
+                title = stringResource(R.string.double_space_to_period_title),
+                description = stringResource(R.string.double_space_to_period_description),
+                checked = doubleSpaceToPeriod,
+                linkId = SettingLinkIds.TEXT_INPUT_DOUBLE_SPACE_TO_PERIOD,
+                onCheckedChange = { enabled ->
+                    doubleSpaceToPeriod = enabled
+                    SettingsManager.setDoubleSpaceToPeriod(context, enabled)
+                }
+            )
+            SettingsNavigationRow(
+                title = stringResource(R.string.auto_space_punctuation_title),
+                description = autoSpacePunctuationSummary(
+                    beforePunctuation = autoSpacePunctuation,
+                    afterPunctuation = spaceAfterPunctuation,
+                    beforeLabel = stringResource(R.string.auto_space_punctuation_before_column),
+                    afterLabel = stringResource(R.string.auto_space_punctuation_after_column),
+                    offLabel = stringResource(R.string.auto_space_punctuation_choose_off)
+                ),
+                linkId = SettingLinkIds.TEXT_INPUT_AUTO_SPACE_PUNCTUATION,
+                onClick = { autoSpacePunctuationDialogVisible = true }
+            )
+            SettingsSwitchRow(
+                title = stringResource(R.string.auto_space_after_suggestion_title),
+                description = stringResource(R.string.auto_space_after_suggestion_description),
+                checked = autoSpaceAfterSuggestion,
+                linkId = SettingLinkIds.TEXT_INPUT_AUTO_SPACE_AFTER_SUGGESTION,
+                onCheckedChange = { enabled ->
+                    autoSpaceAfterSuggestion = enabled
+                    SettingsManager.setAutoSpaceAfterSuggestion(context, enabled)
+                }
+            )
+            SettingsSwitchRow(
+                title = stringResource(R.string.comma_space_title),
+                description = stringResource(R.string.comma_space_description),
+                checked = commaSpace,
+                linkId = SettingLinkIds.TEXT_INPUT_COMMA_SPACE,
+                onCheckedChange = { enabled ->
+                    commaSpace = enabled
+                    SettingsManager.setCommaSpace(context, enabled)
+                }
+            )
+            SettingsSectionDivider(stringResource(R.string.text_input_section_typography))
+            SettingsDropdownSwitchRow(
+                title = stringResource(R.string.spaced_hyphen_to_en_dash_title),
+                checked = spacedHyphenToEnDash,
+                linkId = SettingLinkIds.TEXT_INPUT_SPACED_HYPHEN_TO_EN_DASH,
+                onCheckedChange = { enabled ->
+                    spacedHyphenToEnDash = enabled
+                    SettingsManager.setSpacedHyphenToEnDash(context, enabled)
+                    if (!enabled) {
+                        spacedHyphenDashExpanded = false
+                    }
+                },
+                expanded = spacedHyphenDashExpanded,
+                onExpandedChange = { spacedHyphenDashExpanded = it },
+                value = dashStyleLabel(spacedHyphenDashStyle),
+                options = dashStyleOptions(),
+                optionLabel = ::dashStyleLabel,
+                onOptionSelected = { style ->
+                    spacedHyphenDashStyle = style
+                    SettingsManager.setSpacedHyphenDashStyle(context, style)
+                    spacedHyphenDashExpanded = false
+                }
+            )
+            SettingsSwitchRow(
+                title = stringResource(R.string.mid_word_quote_to_apostrophe_title),
+                description = stringResource(R.string.mid_word_quote_to_apostrophe_description),
+                checked = midWordQuoteToApostrophe,
+                linkId = SettingLinkIds.TEXT_INPUT_MID_WORD_QUOTE_TO_APOSTROPHE,
+                onCheckedChange = { enabled ->
+                    midWordQuoteToApostrophe = enabled
+                    SettingsManager.setMidWordQuoteToApostrophe(context, enabled)
+                }
+            )
+            SettingsDropdownSwitchRow(
+                title = stringResource(R.string.smart_quotes_title),
+                checked = smartQuotes,
+                linkId = SettingLinkIds.TEXT_INPUT_SMART_QUOTES,
+                onCheckedChange = { enabled ->
+                    smartQuotes = enabled
+                    SettingsManager.setSmartQuotes(context, enabled)
+                    if (!enabled) {
+                        smartQuotesExpanded = false
+                    }
+                },
+                expanded = smartQuotesExpanded,
+                onExpandedChange = { smartQuotesExpanded = it },
+                value = smartQuotesStyleLabel(smartQuotesStyle),
+                options = smartQuoteStyleOptions(),
+                optionLabel = ::smartQuotesStyleLabel,
+                onOptionSelected = { style ->
+                    smartQuotesStyle = style
+                    SettingsManager.setSmartQuotesStyle(context, style)
+                    smartQuotesExpanded = false
+                }
+            )
+
+            SettingsSectionDivider(stringResource(R.string.text_input_section_korean))
+            SettingsSwitchRow(
+                title = stringResource(R.string.hangul_double_tap_title),
+                description = stringResource(R.string.hangul_double_tap_description),
+                checked = hangulDoubleTap,
+                linkId = SettingLinkIds.TEXT_INPUT_HANGUL_DOUBLE_TAP,
+                onCheckedChange = { enabled ->
+                    hangulDoubleTap = enabled
+                    SettingsManager.setHangulDoubleTapEnabled(context, enabled)
+                }
+            )
+            if (hangulDoubleTap) {
+                val min = SettingsManager.HANGUL_DOUBLE_TAP_MIN
+                val max = SettingsManager.HANGUL_DOUBLE_TAP_MAX
+                SettingsSliderRow(
+                    title = stringResource(R.string.hangul_double_tap_interval_title),
+                    description = stringResource(R.string.hangul_double_tap_interval_description),
+                    valueLabel = stringResource(R.string.keyboard_timing_long_press_value, hangulInterval),
+                    value = hangulInterval.toFloat(),
+                    valueRange = min.toFloat()..max.toFloat(),
+                    steps = ((max - min) / SettingsManager.HANGUL_DOUBLE_TAP_STEP).toInt() - 1,
+                    dependent = true,
+                    linkId = SettingLinkIds.TEXT_INPUT_HANGUL_DOUBLE_TAP_INTERVAL,
+                    onValueChange = { value ->
+                        hangulInterval = SettingsManager.normalizeHangulDoubleTapInterval(value.toLong())
+                        SettingsManager.setHangulDoubleTapIntervalMs(context, hangulInterval)
+                    }
+                )
+                SettingsSupportingText(stringResource(R.string.hangul_double_tap_bounce_hint), isNotice = true)
+            }
+
+            SettingsSectionDivider(stringResource(R.string.text_input_section_keyboard_behavior))
+            SettingsSwitchRow(
+                title = stringResource(R.string.auto_show_keyboard_title),
+                description = stringResource(R.string.auto_show_keyboard_description),
+                checked = autoShowKeyboard,
+                linkId = SettingLinkIds.TEXT_INPUT_AUTO_SHOW_KEYBOARD,
+                onCheckedChange = { enabled ->
+                    autoShowKeyboard = enabled
+                    SettingsManager.setAutoShowKeyboard(context, enabled)
+                }
+            )
+            run {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.auto_show_respect_app_visibility_title),
+                    description = stringResource(R.string.auto_show_respect_app_visibility_description),
+                    checked = autoShowRespectAppVisibility,
+                    dependent = true,
+                    enabled = autoShowKeyboard,
+                    linkId = SettingLinkIds.TEXT_INPUT_AUTO_SHOW_RESPECT_APP_VISIBILITY,
+                    onCheckedChange = { enabled ->
+                        autoShowRespectAppVisibility = enabled
+                        SettingsManager.setAutoShowRespectAppVisibility(context, enabled)
+                    }
+                )
+            }
+            SettingsSwitchRow(
+                title = stringResource(R.string.search_bar_waits_title),
+                description = stringResource(R.string.search_bar_waits_description),
+                checked = searchBarWaits,
+                dependent = true,
+                enabled = autoShowKeyboard,
+                linkId = SettingLinkIds.TEXT_INPUT_SEARCH_BAR_WAITS,
+                onCheckedChange = { enabled ->
+                    searchBarWaits = enabled
+                    rocks.pkb.plektra.inputmethod.SearchBarWait.setEnabled(context, enabled)
+                }
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.experimental_smooth_caret_title),
+                    description = stringResource(R.string.experimental_smooth_caret_description),
+                    checked = experimentalSmoothCaret,
+                    status = FeatureStatus.Experimental,
+                    linkId = SettingLinkIds.TEXT_INPUT_EXPERIMENTAL_SMOOTH_CARET,
+                    onCheckedChange = { enabled ->
+                        if (!enabled) {
+                            experimentalSmoothCaret = false
+                            SettingsManager.setExperimentalSmoothCaret(context, false)
+                        } else if (Settings.canDrawOverlays(context)) {
+                            experimentalSmoothCaret = true
+                            SettingsManager.setExperimentalSmoothCaret(context, true)
+                        } else {
+                            overlayPermissionLauncher.launch(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+
+            SettingsSectionDivider(stringResource(R.string.text_input_section_delete))
+            SettingsSupportingText(stringResource(R.string.delete_alternatives_description))
+            SettingsSwitchRow(
+                title = stringResource(R.string.shift_backspace_delete_title),
+                checked = shiftBackspaceDelete,
+                linkId = SettingLinkIds.TEXT_INPUT_SHIFT_BACKSPACE_DELETE,
+                onCheckedChange = { enabled ->
+                    shiftBackspaceDelete = enabled
+                    SettingsManager.setShiftBackspaceDelete(context, enabled)
+                }
+            )
+            SettingsSwitchRow(
+                title = stringResource(R.string.alt_backspace_delete_title),
+                checked = altBackspaceDelete,
+                linkId = SettingLinkIds.TEXT_INPUT_ALT_BACKSPACE_DELETE,
+                onCheckedChange = { enabled ->
+                    altBackspaceDelete = enabled
+                    SettingsManager.setAltBackspaceDelete(context, enabled)
+                }
+            )
+            SettingsSwitchRow(
+                title = stringResource(R.string.backspace_at_start_delete_title),
+                checked = backspaceAtStartDelete,
+                linkId = SettingLinkIds.TEXT_INPUT_BACKSPACE_AT_START_DELETE,
+                onCheckedChange = { enabled ->
+                    backspaceAtStartDelete = enabled
+                    SettingsManager.setBackspaceAtStartDelete(context, enabled)
+                }
+            )
+            SettingsSupportingText(stringResource(R.string.delete_alternatives_selection_hint), isNotice = true)
+            SettingsNavigationRow(
+                title = stringResource(R.string.delete_alternatives_nav_mode_title),
+                description = stringResource(R.string.settings_nav_mode_configure),
+                linkId = SettingLinkIds.TEXT_INPUT_DELETE_NAV_MODE,
+                onClick = onNavModeSettingsClick
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    description: String? = null,
+    checked: Boolean,
+    /** Refines the row above: text aligned with that row's title. */
+    dependent: Boolean = false,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+    linkId: String? = null,
+    status: FeatureStatus? = null
+) {
+    SettingsToggleRow(
+        enabled = enabled,
+        title = title,
+        description = description,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        dependent = dependent,
+        linkId = linkId,
+        extra = status?.let { { FeatureStatusIcon(it) } }
+    )
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SettingsDropdownSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    value: String,
+    options: List<String>,
+    optionLabel: (String) -> String,
+    onOptionSelected: (String) -> Unit,
+    linkId: String? = null
+) {
+    SettingsToggleRow(title = title, checked = checked, onCheckedChange = onCheckedChange, linkId = linkId)
+    // The style stays visible while the switch is off; it is natively disabled then.
+    ExposedDropdownMenuBox(
+        expanded = expanded && checked,
+        onExpandedChange = { if (checked) onExpandedChange(!expanded) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = SettingsSpace.textInsetWithIcon, end = SettingsSpace.edge, bottom = SettingsSpace.rowVertical)
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            enabled = checked,
+            label = { Text(stringResource(R.string.settings_style_label)) },
+            textStyle = SettingsTypography.rowDescription(),
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(type = MenuAnchorType.PrimaryNotEditable, enabled = checked)
+        )
+        ExposedDropdownMenu(expanded = expanded && checked, onDismissRequest = { onExpandedChange(false) }) {
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text(optionLabel(option)) }, onClick = { onOptionSelected(option) })
+            }
+        }
+    }
+}
+
+private fun dashStyleOptions(): List<String> {
+    return listOf(
+        SettingsManager.DASH_STYLE_EN,
+        SettingsManager.DASH_STYLE_EM
+    )
+}
+
+private fun dashStyleLabel(style: String): String {
+    return when (style) {
+        SettingsManager.DASH_STYLE_EM -> "—"
+        else -> "–"
+    }
+}
+
+private fun smartQuoteStyleOptions(): List<String> {
+    return listOf(
+        SettingsManager.SMART_QUOTES_STYLE_GERMAN_GUILLEMETS,
+        SettingsManager.SMART_QUOTES_STYLE_FRENCH_GUILLEMETS,
+        SettingsManager.SMART_QUOTES_STYLE_FRENCH_GUILLEMETS_NARROW_SPACED,
+        SettingsManager.SMART_QUOTES_STYLE_GERMAN_LOW_HIGH,
+        SettingsManager.SMART_QUOTES_STYLE_ENGLISH_CURLY
+    )
+}
+
+// These labels intentionally use explicit quote pairs instead of generic placeholders.
+// Change them only with care: quotation marks are interpreted visually and some
+// combinations render ambiguously in Android text fields and dropdowns.
+private fun smartQuotesStyleLabel(style: String): String {
+    return when (style) {
+        SettingsManager.SMART_QUOTES_STYLE_FRENCH_GUILLEMETS -> "«...»"
+        SettingsManager.SMART_QUOTES_STYLE_FRENCH_GUILLEMETS_NARROW_SPACED -> "« ... »"
+        SettingsManager.SMART_QUOTES_STYLE_GERMAN_LOW_HIGH -> "„...“"
+        SettingsManager.SMART_QUOTES_STYLE_ENGLISH_CURLY -> "“...”"
+        else -> "»...«"
+    }
+}
+
+internal fun autoSpacePunctuationOptions(): List<Char> {
+    return Punctuation.AUTO_SPACE_CANDIDATES.toList()
+}
+
+private fun autoSpacePunctuationSummary(
+    beforePunctuation: String,
+    afterPunctuation: String,
+    beforeLabel: String,
+    afterLabel: String,
+    offLabel: String
+): String {
+    val parts = buildList {
+        beforePunctuation.takeIf { it.isNotEmpty() }?.let {
+            add("$beforeLabel: ${it.map(::autoSpacePunctuationLabel).joinToString(" ")}")
+        }
+        afterPunctuation.takeIf { it.isNotEmpty() }?.let {
+            add("$afterLabel: ${it.map(::autoSpacePunctuationLabel).joinToString(" ")}")
+        }
+    }
+    return parts.joinToString(", ").ifEmpty { offLabel }
+}
+
+internal fun autoSpacePunctuationLabel(punctuation: Char): String {
+    return when (punctuation) {
+        '\\' -> "\\"
+        '"' -> "\""
+        else -> punctuation.toString()
+    }
+}
+
+private fun addAutoSpacePunctuation(current: String, punctuation: Char): String {
+    val selected = current.toSet() + punctuation
+    return Punctuation.AUTO_SPACE_CANDIDATES.filter { it in selected }
+}
+
+internal fun toggleAutoSpacePunctuation(current: String, punctuation: Char): String {
+    return if (punctuation in current) {
+        current.filterNot { it == punctuation }
+    } else {
+        addAutoSpacePunctuation(current, punctuation)
+    }
+}

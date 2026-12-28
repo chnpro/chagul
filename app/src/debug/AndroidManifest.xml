@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".TypographyPreviewActivity" android:exported="true"
+            android:permission="android.permission.DUMP" android:theme="@style/Theme.Plektra" />
+        <receiver android:name=".SpeechSetupReceiver" android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <receiver android:name=".ShowcaseReceiver" android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <receiver
+            android:name=".KeyboardBarTestReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <!-- Shell-only entry point for the real notes editor, which is not exported. -->
+        <activity-alias
+            android:name=".NotesEditorAlias"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:targetActivity=".NotesActivity" />
+        <activity-alias
+            android:name=".TutorialPreviewActivity"
+            android:exported="true"
+            android:targetActivity=".TutorialActivity" />
+    </application>
+</manifest>

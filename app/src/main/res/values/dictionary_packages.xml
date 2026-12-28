@@ -1,0 +1,11 @@
+<resources>
+    <string name="dictionary_download_manage">Manage dictionaries</string>
+    <string name="dictionary_pack_missing">%1$s · Base dictionary not installed</string>
+    <string name="restore_missing_dictionary_packs">Backup restored. Dictionaries for %1$s are missing or differ from the backup. You can import matching files.</string>
+    <string name="dictionary_pack_missing_suggestions">You can type and use your personal dictionary. Suggestions and autocorrection from the base dictionary are limited without it.</string>
+    <string name="style_ko_missing">Korean input available · Base dictionary not installed</string>
+    <string name="style_ko_explanation">You can type in Korean and use your personal dictionary without a base dictionary. Suggestions and autocorrection from the base dictionary are limited.</string>
+    <string name="style_dictionary_listed">Base dictionary not installed · Import a file in Manage dictionaries</string>
+    <string name="style_dictionary_unknown">Cannot determine the base dictionary status.</string>
+    <string name="style_dictionary_invalid">Cannot read the base dictionary file. Check Manage dictionaries.</string>
+</resources>

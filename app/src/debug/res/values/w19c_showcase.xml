@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w19c_png_title">Transparent keyboard export</string>
+    <string name="w19c_png_description">Save the next displayed keyboard as a PNG with transparency. May include suggestions and clipboard text.</string>
+    <string name="w19c_png_missing">Show the keyboard first</string>
+    <string name="w19c_png_chooser">Share transparent keyboard</string>
+    <string name="w19c_png_share">Share PNG</string>
+</resources>

@@ -1,0 +1,7 @@
+<resources>
+    <string name="install_replace">Replace</string>
+    <string name="install_replace_question">Replace the existing file “%1$s”? Its current contents will be lost.</string>
+    <string name="install_conflict">The target changed. Select it again.</string>
+    <string name="install_review_targets">Show dictionary and layout files to replace</string>
+    <string name="install_restore_targets">Restoring replaces these files\n%1$s</string>
+</resources>

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w19c_corner_help">Compare the outline with the edge of the screen. Changes are only saved when you apply them. Until then, they appear in the preview.</string>
+    <string name="w19c_corner_keyboard">Show the keyboard instead of the gray area</string>
+    <string name="w19c_corner_test">Test the keyboard here</string>
+    <string name="w19c_corner_size">Corner size</string>
+    <string name="w19c_corner_offset">Offset (− outward / + inward)</string>
+    <string name="w19c_corner_squircle">Squircle (0 = circle)</string>
+    <string name="w19c_corner_x">Horizontal offset (− left / + right)</string>
+    <string name="w19c_corner_y">Vertical offset (− up / + down)</string>
+    <string name="w19c_corner_reset">Reset preview</string>
+    <string name="w19c_corner_saved">Saved for Titan 2 Elite mode.</string>
+    <string name="w19c_corner_step_decrease">Decrease %1$s</string>
+    <string name="w19c_corner_step_increase">Increase %1$s</string>
+    <string name="w19c_trackpad_events">Events captured: %1$d</string>
+    <string name="w19c_trackpad_wait">Waiting for trackpad events…\nSwipe on the trackpad to see events here.</string>
+    <string name="w19c_unlock_backup">Unlock before creating a backup</string>
+    <string name="w19c_backup_io">Unable to create backup</string>
+    <string name="w19c_unlock_check">Unlock before inspecting a backup</string>
+    <string name="w19c_restore_open">Unable to open source backup</string>
+    <string name="w19c_restore_invalid">Invalid or unreadable backup</string>
+    <string name="w19c_unlock_restore">Unlock before restoring a backup</string>
+    <string name="w19c_restore_incomplete">Import failed and recovery is incomplete. Check %1$s. Do not clear the app cache. Check remaining recovery files in cache/%2$s/rollback</string>
+    <string name="w19c_restore_error">Invalid backup or restore failed</string>
+    <string name="w19c_recover_preunlock">pre-unlock keyboard</string>
+    <string name="w19c_recover_layouts">layouts</string>
+    <string name="w19c_recover_nav">Nav mappings</string>
+    <string name="w19c_recover_dictionary">dictionary defaults</string>
+    <string name="w19c_recover_themes">theme images</string>
+    <string name="w19c_recover_packs">dictionary packs</string>
+    <string name="w19c_recover_cache">dictionary cache</string>
+    <string name="w19c_device_unknown">Unknown device</string>
+</resources>

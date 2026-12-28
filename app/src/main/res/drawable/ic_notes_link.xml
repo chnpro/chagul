@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2026-12-27 Chagul private review · OpenAI Codex · D12
+Derived from Google Material Icons / Symbols, Apache License 2.0. See accompanying LICENSE.
+Source https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/android/link/materialsymbolsoutlined/link_24px.xml
+SHA-256 c1aad36fbc2f5857731304472eb30c26b81b385e05852be9d3f6575848b1f35e
+Edited for Android rendering and Chagul sizing, colors and direction. 정수·유한소수 절대좌표 24단위 · 960 좌표 ÷40 · 표본 tint 대신 기존 앱 색 사용
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M11,17 L7,17 Q4.925,17 3.4625,15.5375 Q2,14.075 2,12 Q2,9.925 3.4625,8.4625 Q4.925,7 7,7 L11,7 L11,9 L7,9 Q5.75,9 4.875,9.875 Q4,10.75 4,12 Q4,13.25 4.875,14.125 Q5.75,15 7,15 L11,15 L11,17 Z M8,13 L8,11 L16,11 L16,13 L8,13 Z M13,17 L13,15 L17,15 Q18.25,15 19.125,14.125 Q20,13.25 20,12 Q20,10.75 19.125,9.875 Q18.25,9 17,9 L13,9 L13,7 L17,7 Q19.075,7 20.5375,8.4625 Q22,9.925 22,12 Q22,14.075 20.5375,15.5375 Q19.075,17 17,17 L13,17 Z" />
+</vector>

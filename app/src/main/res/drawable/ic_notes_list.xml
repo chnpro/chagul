@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2026-12-27 Chagul private review · OpenAI Codex · D13
+Derived from Google Material Icons / Symbols, Apache License 2.0. See accompanying LICENSE.
+Source https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/android/format_list_bulleted/materialsymbolsoutlined/format_list_bulleted_24px.xml
+SHA-256 a654dae477269b1387817471f9b9c0dc1624b3662b1a933e5e09414be12567df
+Edited for Android rendering and Chagul sizing, colors and direction. 정수·유한소수 절대좌표 24단위 · 960 좌표 ÷40 · 표본 자동 반전 미이식 · 표본 tint 대신 기존 앱 색 사용
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M9,19 L9,17 L21,17 L21,19 L9,19 Z M9,13 L9,11 L21,11 L21,13 L9,13 Z M9,7 L9,5 L21,5 L21,7 L9,7 Z M5,20 Q4.175,20 3.5875,19.4125 Q3,18.825 3,18 Q3,17.175 3.5875,16.5875 Q4.175,16 5,16 Q5.825,16 6.4125,16.5875 Q7,17.175 7,18 Q7,18.825 6.4125,19.4125 Q5.825,20 5,20 Z M5,14 Q4.175,14 3.5875,13.4125 Q3,12.825 3,12 Q3,11.175 3.5875,10.5875 Q4.175,10 5,10 Q5.825,10 6.4125,10.5875 Q7,11.175 7,12 Q7,12.825 6.4125,13.4125 Q5.825,14 5,14 Z M5,8 Q4.175,8 3.5875,7.4125 Q3,6.825 3,6 Q3,5.175 3.5875,4.5875 Q4.175,4 5,4 Q5.825,4 6.4125,4.5875 Q7,5.175 7,6 Q7,6.825 6.4125,7.4125 Q5.825,8 5,8 Z" />
+</vector>

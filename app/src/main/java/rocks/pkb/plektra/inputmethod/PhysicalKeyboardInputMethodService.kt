@@ -1,0 +1,8246 @@
+package rocks.pkb.plektra.inputmethod
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import rocks.pkb.plektra.AppBroadcastActions
+import rocks.pkb.plektra.AppLocaleManager
+import rocks.pkb.plektra.ClicksPowerKeyboardController
+import rocks.pkb.plektra.SettingsManager
+import rocks.pkb.plektra.SwitchKeyCapture
+import rocks.pkb.plektra.inputmethod.speech.*
+import rocks.pkb.plektra.speechErrorMessage
+import kotlinx.coroutines.SupervisorJob
+import rocks.pkb.plektra.SoftwareKeyboardModeActions
+import android.inputmethodservice.InputMethodService
+import android.hardware.input.InputManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.text.InputType
+import android.util.Log
+import androidx.core.content.ContextCompat
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.CursorAnchorInfo
+import rocks.pkb.plektra.inputmethod.KeyboardEventTracker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.widget.Toast
+import rocks.pkb.plektra.BuildConfig
+import rocks.pkb.plektra.R
+import rocks.pkb.plektra.inputmethod.NotificationHelper
+import rocks.pkb.plektra.core.AutoCorrectionManager
+import rocks.pkb.plektra.core.AutoSpaceTracker
+import rocks.pkb.plektra.core.DeferredPunctuationSpaceTracker
+import rocks.pkb.plektra.core.InputContextState
+import rocks.pkb.plektra.core.ModifierStateController
+import rocks.pkb.plektra.core.NavModeController
+import rocks.pkb.plektra.core.SymLayoutController
+import rocks.pkb.plektra.core.TextInputController
+import rocks.pkb.plektra.core.suggestions.SuggestionController
+import rocks.pkb.plektra.core.suggestions.SuggestionKind
+import rocks.pkb.plektra.core.suggestions.SuggestionResult
+import rocks.pkb.plektra.core.suggestions.SuggestionSettings
+import rocks.pkb.plektra.data.layout.LayoutMappingRepository
+import rocks.pkb.plektra.data.layout.LayoutFileStore
+import rocks.pkb.plektra.data.layout.LayoutMapping
+import rocks.pkb.plektra.data.mappings.KeyMappingLoader
+import rocks.pkb.plektra.data.mappings.AltModifierMappingResolver
+import rocks.pkb.plektra.data.variation.VariationRepository
+import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils
+import rocks.pkb.plektra.inputmethod.subtype.sameSelection
+import rocks.pkb.plektra.inputmethod.aospkeyboard.AospKeyboardView
+import rocks.pkb.plektra.inputmethod.aospkeyboard.HardwareKeyDecision
+import rocks.pkb.plektra.inputmethod.aospkeyboard.HardwareKeySample
+import rocks.pkb.plektra.inputmethod.aospkeyboard.TouchTraceHub
+import rocks.pkb.plektra.inputmethod.aospkeyboard.SoftwareKeyboardLayoutTemplates
+import rocks.pkb.plektra.inputmethod.aospkeyboard.SoftwareKeyboardSymLabels
+import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils.localeString
+import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils.setAdditionalInputMethodSubtypesCompat
+import rocks.pkb.plektra.inputmethod.telex.VietnameseTelexProcessor
+import rocks.pkb.plektra.inputmethod.trackpad.TrackpadEventDeviceResolver
+import rocks.pkb.plektra.inputmethod.trackpad.TrackpadGestureDetector
+import rocks.pkb.plektra.inputmethod.trackpad.TrackpadAxisRange
+import rocks.pkb.plektra.inputmethod.trackpad.TrackpadCoordinateMapper
+import rocks.pkb.plektra.inputmethod.expansion.ExpansionPresentation
+import rocks.pkb.plektra.inputmethod.expansion.ExpansionRuntimeConfig
+import rocks.pkb.plektra.inputmethod.expansion.ExpansionTriggerKind
+import rocks.pkb.plektra.inputmethod.expansion.PrefixlessSnippets
+import rocks.pkb.plektra.inputmethod.expansion.permitsPrefixlessSnippets
+import rocks.pkb.plektra.inputmethod.expansion.SnippetExpansionSource
+import rocks.pkb.plektra.inputmethod.expansion.SnippetPlaceholders
+import rocks.pkb.plektra.inputmethod.expansion.EmojiShortcodeSource
+import rocks.pkb.plektra.inputmethod.expansion.SymbolShortcodeSource
+import rocks.pkb.plektra.inputmethod.expansion.TextExpansionController
+import java.util.Locale
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
+import rocks.pkb.plektra.inputmethod.speech.SpeechConsent
+import rocks.pkb.plektra.EditorSession
+import rocks.pkb.plektra.Privacy
+import rocks.pkb.plektra.clipboard.ClipboardHistoryManager
+import android.content.pm.PackageManager
+import rikka.shizuku.Shizuku
+
+/**
+ * Input method service specialized for physical keyboards.
+ * Handles advanced features such as long press that simulates Alt+key.
+ */
+class PhysicalKeyboardInputMethodService : InputMethodService(), ClicksAccessibilityKeyBridge.Target {
+
+    companion object {
+        private const val TAG = "PlektraInputMethod"
+        // How often and how soon to re-ask an editor that refused cursor updates.
+        private const val MAX_CURSOR_UPDATE_ATTEMPTS = 8
+        private val CURSOR_UPDATE_RETRY_DELAYS_MS = longArrayOf(80L, 250L, 600L, 1200L)
+        private const val TRACKPAD_DEBUG_TAG = "TrackpadDebug"
+        private const val NATIVE_TRACKPAD_MIN_SWIPE_VELOCITY_PX_PER_MS = 2f
+        private const val KEYBOARD_SURFACE_TRANSITION_DELAY_MS = 32L
+        private const val KEYBOARD_DEVICE_SURFACE_TRANSITION_DELAY_MS = 250L
+        private const val MODIFIER_ICON_OFF = 0
+        private const val MODIFIER_ICON_ACTIVE = 1
+        private const val MODIFIER_ICON_LOCKED = 2
+        private const val KAKAO_TALK_PACKAGE_NAME = "com.kakao.talk"
+        private const val DISCORD_PACKAGE_NAME = "com.discord"
+        private const val FACEBOOK_MESSENGER_PACKAGE_NAME = "com.facebook.orca"
+        private val MESSENGER_ENTER_BEHAVIOR_PACKAGES = setOf(
+            "com.whatsapp",
+            CompatibilityWorkarounds.TELEGRAM_PACKAGE_NAME,
+            "org.thoughtcrime.securesms",
+            DISCORD_PACKAGE_NAME,
+            "im.vector.app",
+            "com.google.android.apps.messaging",
+            "ch.threema.app",
+            "ch.threema.app.libre",
+            "com.instagram.android",
+            FACEBOOK_MESSENGER_PACKAGE_NAME,
+            "com.beeper.android"
+        )
+        private val ENTER_BEHAVIOR_SEND_ACTION_PACKAGES = MESSENGER_ENTER_BEHAVIOR_PACKAGES -
+            DISCORD_PACKAGE_NAME
+        private val SOFTWARE_PREVIEW_KEY_CODES = listOf(
+            KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_R,
+            KeyEvent.KEYCODE_T, KeyEvent.KEYCODE_Y, KeyEvent.KEYCODE_U, KeyEvent.KEYCODE_I,
+            KeyEvent.KEYCODE_O, KeyEvent.KEYCODE_P, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_S,
+            KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_G, KeyEvent.KEYCODE_H,
+            KeyEvent.KEYCODE_J, KeyEvent.KEYCODE_K, KeyEvent.KEYCODE_L, KeyEvent.KEYCODE_Z,
+            KeyEvent.KEYCODE_X, KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_V, KeyEvent.KEYCODE_B,
+            KeyEvent.KEYCODE_N, KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_COMMA,
+            KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_ENTER
+        )
+    }
+
+    // SharedPreferences for settings
+    private lateinit var prefs: SharedPreferences
+    // Before the user unlocks, deferred features stay idle; see completeDirectBootHandoff().
+    private val directBootLocked: Boolean get() = DirectBootStorage.isLocked(this)
+
+    // Only resolve user-facing strings here. Windows, storage, subtype and editor
+    // operations always use the original service context.
+    internal var displayContext: Context = this
+        private set
+
+    private fun refreshDisplayLanguage() {
+        displayContext = if (directBootLocked) this else AppLocaleManager.wrapContext(this)
+        if (::candidatesBarController.isInitialized) candidatesBarController.refreshDisplayLanguage()
+    }
+
+    private val directBootUnlockListener: () -> Unit = { completeDirectBootHandoff() }
+    private var clipboardHistoryStarted = false
+    // The keyboard surface in use before unlock; the handoff switches it if the credential settings differ.
+    private var directBootSurfaceMode: SettingsManager.SoftwareKeyboardMode? = null
+    private var prefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    // A theme photo that cannot load falls back to the saved colours. Nothing in the status
+    // snapshot changes then, so the rendered state must be invalidated to re-apply the theme.
+    private val themeImageAvailabilityListener: () -> Unit = {
+        invalidateRenderedStatusSnapshot()
+        updateStatusBarText()
+    }
+    private var lastSystemLocalesSignature: String = ""
+    private var lastImeConfiguration: Configuration? = null
+
+    private lateinit var alternateCharacterManager: AlternateCharacterManager
+    
+    // Speech recognition using SpeechRecognizer (modern approach)
+    private val speechScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Volatile private var speechEditorSession = 0L
+    private var liveSpeechEditor: SpeechComposingEditor? = null
+    private var systemSpeechGeneration = 0L
+    private var cloudSpeechController: SpeechSessionController? = null
+    private var speechPreviewWords: List<String> = emptyList()
+    private var speechRecognitionManager: SpeechRecognitionManager? = null
+    private val speechScreenAwakeController by lazy { ImeTouchScreenAwakeController(this) }
+    private var isSpeechRecognitionActive: Boolean = false
+    private var pendingSpeechRecognition: InputConnection? = null
+    @Volatile private var speechConnection: InputConnection? = null
+    
+    // Broadcast receiver for permission request result
+    private var permissionResultReceiver: BroadcastReceiver? = null
+    // Broadcast receiver for user dictionary updates
+    private var userDictionaryReceiver: BroadcastReceiver? = null
+    // Broadcast receiver for additional IME subtypes updates
+    private var additionalSubtypesReceiver: BroadcastReceiver? = null
+    private lateinit var smoothCaretOverlayController: SmoothCaretOverlayController
+    private var smoothCaretEditorHidden = false
+    private lateinit var candidatesBarController: CandidatesBarController
+    private lateinit var textExpansionController: TextExpansionController
+    private lateinit var emojiShortcodeSource: EmojiShortcodeSource
+    private lateinit var symbolShortcodeSource: SymbolShortcodeSource
+    private val expansionAssetScope = CoroutineScope(Dispatchers.IO)
+
+    // Keycode for the SYM key
+    private val KEYCODE_SYM = 63
+
+    // Minimal Phone (MP01) custom hardware keycodes
+    private val KEYCODE_EM = 666  // Emoji key
+    private val KEYCODE_MIC = 667 // Mic / speech-to-text key
+
+    // Single instance to show toasts without overlapping
+    private var lastLayoutToastText: String? = null
+    private var lastLayoutToastTime: Long = 0
+    private var suppressNextLayoutReload: Boolean = false
+    private var activeKeyboardLayoutName: String = "qwerty"
+    internal var ordinaryLayout: OrdinaryLayout? = null
+        private set
+
+    private fun ordinaryEditor() = !directBootLocked && inputContextState.restrictedReason == null &&
+        HangulInputPolicy.supportsEditor(inputContextState)
+
+    private fun resolveEditorLayout(subtype: InputMethodSubtype?): String {
+        ordinaryLayout = if (ordinaryEditor()) OrdinaryLayout.resolve(this, subtype) else null
+        return ordinaryLayout?.physical ?: AdditionalSubtypeUtils.resolveInputStyleLayout(assets, this, subtype)
+    }
+
+    private fun installLayout(name: String) {
+        val plane = ordinaryLayout
+        if (plane != null && plane.physical == name) LayoutMappingRepository.applyLoaded(name, plane.hardwareMap)
+        else LayoutMappingRepository.loadLayout(assets, name, this)
+    }
+
+    internal fun refreshConfirmedFiles(subtype: InputMethodSubtype) {
+        if (subtype.sameSelection(ordinaryLayout?.subtype)) refreshEditorLayout(reconnect = true)
+    }
+
+    private fun refreshEditorLayout(reconnect: Boolean) {
+        val previous = ordinaryLayout
+        if (!ordinaryEditor() && previous == null) return
+        if (!reconnect && previous != null && ordinaryEditor()) return
+        val subtype = runCatching { getSystemService(InputMethodManager::class.java).currentInputMethodSubtype }.getOrNull()
+        val name = resolveEditorLayout(subtype)
+        val next = ordinaryLayout
+        val sameStyle = subtype?.sameSelection(previous?.subtype) ?: (previous?.subtype == null)
+        val changed = !sameStyle || previous == null || next == null || name != activeKeyboardLayoutName ||
+            previous.screen != next.screen || previous.choice != next.choice || previous.style != next.style ||
+            previous.unavailable != next.unavailable || previous.hardwareMap?.bundled != next.hardwareMap?.bundled ||
+            previous.screenMap?.bundled != next.screenMap?.bundled ||
+            previous.hardwareMap?.mappings != next.hardwareMap?.mappings ||
+            previous.screenMap?.mappings != next.screenMap?.mappings
+        hangulStyle = HangulInputPolicy.supportsStyle(subtype)
+        languageSwitch.editorLayoutChanged(subtype)
+        if (changed) {
+            if (subtype != null && !directBootLocked) suggestionController.updateLocale(getLocaleFromSubtype(subtype))
+            switchToLayout(name, showToast = false)
+        } else {
+            ordinaryLayout = previous
+        }
+    }
+    private var layoutBeforePasswordOverride: String? = null
+    private var hangulStyle = false
+    private val usesBundledHardwareHangul: Boolean
+        get() = hangulStyle && HangulInputPolicy.supportsLayout(activeKeyboardLayoutName)
+    // Keep the privacy guard through the word boundary, including after the view is hidden.
+    private var softwareHangulUsed = false
+    private val usesBundledHangul: Boolean
+        get() = usesBundledHardwareHangul || softwareHangulUsed
+    private val hangulTaps = HangulDoubleTapController()
+    private val prefixless = PrefixlessSnippets(::prefixlessEditor, ::prefixlessRules) { template ->
+        if (SnippetPlaceholders.hasPlaceholders(template)) {
+            val locale = getSystemService(InputMethodManager::class.java)?.currentInputMethodSubtype?.localeString()
+            SnippetPlaceholders.fill(template, locale = SnippetPlaceholders.dateLocale(locale), clipboard = { null })
+        } else template
+    }
+    private var prefixlessCache: Map<String, PrefixlessSnippets.Rule>? = null
+    private var snippetRestoreRevision = SettingsManager.snippetRestoreRevision
+    private class SnippetTap(val keyCode: Int, val text: String, val connection: InputConnection)
+    private var snippetTap: SnippetTap? = null
+    private var syntheticSnippetInput = false
+    private val hangul = HangulEditorSession(hangulTaps::reset).apply {
+        onSuffixEdit = { editor, start, previous, inserted ->
+            if (editor === prefixlessEditor()) prefixless.changed(editor, start, previous, inserted)
+            else prefixless.clear()
+        }
+    }
+    private var hangulTapInterval = 0L
+    private var boundaryConnection: EditorBoundaryConnection? = null
+    private var consumeEnterUntilKeyUp: Boolean = false
+    private val commandPress = CommandPress()
+    private var hardwareDown: KeyEvent? = null
+    private var finishedHangulForEnter = false
+
+    private fun physicalCommand(event: KeyEvent?): KeyEvent? = event?.takeUnless {
+        dispatchingSoftwareKeyboardKey || dispatchingClicksAccessibilityKeyEvent ||
+            it.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0
+    }
+
+    private fun claimPaste(): Boolean {
+        if (!commandPress.claim(hardwareDown)) return false
+        multiTapController.finalizeCycle()
+        val editor = editorSession ?: return true
+        if (!editor.current() || Privacy.restoring) return false
+        editor.beforePaste()
+        return editor.current()
+    }
+
+    private fun releaseTransientModifiers() {
+        if (!::modifierStateController.isInitialized) return
+        if (!otherKeyInteractedDuringHold && modifierDownTimes.isNotEmpty()) {
+            modifierStateBeforeHold?.let(modifierStateController::restoreLogicalState)
+        }
+        modifierStateController.releaseTransient()
+        modifierStateBeforeHold = null
+        modifierDownTimes.clear()
+        touchedModifier = null
+        heldByBoth = false
+        variationInteractedDuringHold = false
+        otherKeyInteractedDuringHold = false
+        lastShiftTapUpTime = 0L
+        lastAltTapUpTime = 0L
+        symTogglePendingOnKeyUp = false
+        symChordUsedSinceKeyDown = false
+        symPhysicallyPressed = false
+        consumedSymEditKeys.clear()
+        modifiedHangulKeys.clear()
+        consumeEnterUntilKeyUp = false
+    }
+    private val consumedLanguageSwitchKeys = mutableSetOf<Int>()
+    // Keys whose Sym+C/V/X/A edit action ran: their repeats and release must not type.
+    private val consumedSymEditKeys = mutableSetOf<Int>()
+    // A repeat after a shortcut loses its one-shot (or its modifier key-up arrives first).
+    private val modifiedHangulKeys = mutableSetOf<Int>()
+    private var dispatchingSoftwareKeyboardKey: Boolean = false
+    
+    // Aggiungi per Power Shortcuts
+    private var powerShortcutToast: android.widget.Toast? = null
+    
+    // Mapping Ctrl+key -> action or keycode (loaded from JSON)
+    private val ctrlKeyMap = mutableMapOf<Int, KeyMappingLoader.CtrlMapping>()
+    
+    // Accessor properties for backwards compatibility with existing code
+    private var capsLockEnabled: Boolean
+        get() = modifierStateController.capsLockEnabled
+        set(value) { modifierStateController.capsLockEnabled = value }
+    
+    private var shiftPressed: Boolean
+        get() = modifierStateController.shiftPressed
+        set(value) { modifierStateController.shiftPressed = value }
+    
+    private var ctrlLatchActive: Boolean
+        get() = modifierStateController.ctrlLatchActive
+        set(value) { modifierStateController.ctrlLatchActive = value }
+    
+    private var altLatchActive: Boolean
+        get() = modifierStateController.altLatchActive
+        set(value) { modifierStateController.altLatchActive = value }
+    
+    private var ctrlPressed: Boolean
+        get() = modifierStateController.ctrlPressed
+        set(value) { modifierStateController.ctrlPressed = value }
+    
+    private var altPressed: Boolean
+        get() = modifierStateController.altPressed
+        set(value) { modifierStateController.altPressed = value }
+    
+    private var shiftPhysicallyPressed: Boolean
+        get() = modifierStateController.shiftPhysicallyPressed
+        set(value) { modifierStateController.shiftPhysicallyPressed = value }
+    
+    private var ctrlPhysicallyPressed: Boolean
+        get() = modifierStateController.ctrlPhysicallyPressed
+        set(value) { modifierStateController.ctrlPhysicallyPressed = value }
+    
+    private var altPhysicallyPressed: Boolean
+        get() = modifierStateController.altPhysicallyPressed
+        set(value) { modifierStateController.altPhysicallyPressed = value }
+    
+    private var shiftOneShot: Boolean
+        get() = modifierStateController.shiftOneShot
+        set(value) { modifierStateController.shiftOneShot = value }
+
+    private var ctrlOneShot: Boolean
+        get() = modifierStateController.ctrlOneShot
+        set(value) { modifierStateController.ctrlOneShot = value }
+    
+    private var altOneShot: Boolean
+        get() = modifierStateController.altOneShot
+        set(value) { modifierStateController.altOneShot = value }
+    
+    private var ctrlLatchFromNavMode: Boolean
+        get() = modifierStateController.ctrlLatchFromNavMode
+        set(value) { modifierStateController.ctrlLatchFromNavMode = value }
+    
+    // Flag to track whether we are in a valid input context
+    private var isInputViewActive = false
+    private var emojiSearchExternalSelectionStart: Int? = null
+    private var emojiSearchExternalSelectionEnd: Int? = null
+    private var emojiSearchCursorAnchorMonitoringRequested: Boolean = false
+    private var ignoreNextEmojiSearchCursorAnchorUpdate: Boolean = false
+    // The editor selection the app last reported, to tell a moved caret from a relayout.
+    private var lastEditorSelectionStart: Int = -1
+    private var lastEditorSelectionEnd: Int = -1
+    // Where the picker's own emoji commits leave the caret while its search keeps the keys, oldest
+    // first, until the app reports that selection.
+    private val pendingEmojiSearchCommitCursors = mutableListOf<Int>()
+    
+    // Snapshot of the current input context (numeric/password/restricted fields, etc.)
+    @Volatile private var inputContextState: InputContextState = InputContextState.EMPTY
+    @Volatile private var editorSession: EditorSession? = null
+
+    private fun endPrivacySession() {
+        commandPress.editorChanged()
+        releaseTransientModifiers()
+        multiTapController.finalizeCycle()
+        editorSession?.suggestion = null
+        rocks.pkb.plektra.core.AutoSpaceTracker.clear()
+        if (EditorSession.active === editorSession) EditorSession.active = null
+        editorSession = null
+        TouchTraceHub.editorAllowsTrace = false
+        if (::clipboardHistoryManager.isInitialized) clipboardHistoryManager.editorChanged { false }
+        if (::symLayoutController.isInitialized) symLayoutController.invalidateEditor()
+        if (::suggestionController.isInitialized) suggestionController.endEditorSession()
+        latestSuggestionResults = emptyList()
+    }
+
+    private fun bindPrivacySession() {
+        val connection = currentInputConnection ?: return
+        if (!inputContextState.isReallyEditable) return
+        val active = EditorSession(connection, { currentInputConnection === connection }, {
+            !inputContextState.shouldDisablePersonalizedLearning && Privacy.interactive(this)
+        })
+        active.allowsInspection = {
+            !directBootLocked && !inputContextState.shouldDisableSuggestions && Privacy.interactive(this)
+        }
+        active.beforePaste = {
+            multiTapController.finalizeCycle()
+            active.suggestion = null
+            hangulTaps.interrupt()
+            prefixless.clear()
+            hangul.finish(connection)
+        }
+        editorSession = active
+        EditorSession.active = active
+        clipboardHistoryManager.editorChanged { active.canRecord() }
+    }
+
+    private val privacyObserver: () -> Unit = {
+        editorSession?.suggestion = null
+        multiTapController.finalizeCycle()
+        if (::suggestionController.isInitialized) suggestionController.endEditorSession()
+        if (::symLayoutController.isInitialized) symLayoutController.invalidateEditor()
+        interruptSpeechForEdit()
+        if (serviceCreated && !directBootLocked) {
+            invalidateRenderedStatusSnapshot()
+            updateStatusBarText()
+        }
+    }
+    
+    private val isNumericField: Boolean
+        get() = inputContextState.isNumericField
+    
+    private val shouldDisableSmartFeatures: Boolean
+        get() = inputContextState.shouldDisableSmartFeatures
+
+    private val shouldDisableAutoCapitalize: Boolean
+        get() {
+            if (!LayoutMappingRepository.supportsAutoCapitalization) return true
+            if (!inputContextState.shouldDisableAutoCapitalize) return false
+            // Explicit app or field opt-outs take priority over the optional
+            // capitalization of restricted field types such as email and URL.
+            if (inputContextState.isAppRawMode ||
+                inputContextState.restrictedReason == InputContextState.RestrictedReason.LITERAL_ENTRY
+            ) return true
+            val includeRestrictedFields = SettingsManager.getAutoCapitalizeRestrictedFields(this)
+            return !includeRestrictedFields || inputContextState.isPasswordField
+        }
+    
+    // Current package name
+    private var currentPackageName: String? = null
+    /**
+     * Global hardware-only mode or per-app "never show the bar": vetoes every Plektra surface,
+     * including the caret badge, while hardware input keeps working. See [refreshPlektraSurfaceBlock].
+     */
+    private var plektraSurfacesBlocked = false
+    
+    // Constants
+    private val DOUBLE_TAP_THRESHOLD = 500L
+    private val CURSOR_UPDATE_DELAY = 50L
+
+    // Modifier/nav/SYM controllers
+    private lateinit var modifierStateController: ModifierStateController
+    private lateinit var navModeController: NavModeController
+    private lateinit var symLayoutController: SymLayoutController
+    private lateinit var textInputController: TextInputController
+    private lateinit var autoCorrectionManager: AutoCorrectionManager
+    private lateinit var suggestionController: SuggestionController
+    private lateinit var variationStateController: VariationStateController
+    private lateinit var inputEventRouter: InputEventRouter
+    private lateinit var typingSoundPlayer: TypingSoundPlayer
+    private var skipNextSelectionUpdateAfterCommit: Boolean = false
+    private var editorHasActiveSelection: Boolean = false
+    private val softwareKeypadSession = SoftwareKeypadSession()
+    private val hardwareKeypadAutoOpen = HardwareKeypadAutoOpen()
+    private lateinit var keyboardVisibilityController: KeyboardVisibilityController
+    private lateinit var launcherShortcutController: LauncherShortcutController
+    private lateinit var clipboardHistoryManager: ClipboardHistoryManager
+    private var latestSuggestionResults: List<SuggestionResult> = emptyList()
+    private var lastRenderedStatusSnapshot: StatusBarController.StatusSnapshot? = null
+    private var lastRenderedEmojiMapText: String? = null
+    private var lastRenderedSymMappings: Map<Int, String>? = null
+    private var lastRenderedStatusInputConnection: android.view.inputmethod.InputConnection? = null
+    private var lastRenderedSlimModeActive: Boolean? = null
+    private var lastRenderedSoftwareKeyboardMode: SettingsManager.SoftwareKeyboardMode? = null
+    private var lastRenderedModifierIndicators: Set<String>? = null
+    private var requestedInputViewShown: Boolean = true
+    private var suppressedAutoCapContextKey: String? = null
+    private var clearAltOnSpaceEnabled: Boolean = false
+    private var physicalKeyboardProfileOverride: String = "auto"
+    private var isLanguageSwitchInProgress: Boolean = false
+    // Stato per ricordare se il nav mode era attivo prima di entrare in un campo di testo
+    private var navModeWasActiveBeforeEditableField: Boolean = false
+    private var navModeSuspendedForQuickLauncher: Boolean = false
+    private val quickLauncherSessionListener = object : QuickLauncherSession.Listener {
+        override fun onQuickLauncherEntered() {
+            hangul.finish(currentInputConnection)
+            if (::navModeController.isInitialized) {
+                suspendNavModeForQuickLauncherIfNeeded()
+            }
+        }
+
+        override fun onQuickLauncherExited() {
+            if (::navModeController.isInitialized && !inputContextState.isReallyEditable) {
+                restoreNavModeAfterQuickLauncherIfNeeded(enteringEditableField = false)
+            }
+        }
+    }
+
+    // Trackpad gesture detection
+    private val trackpadScope = CoroutineScope(Dispatchers.IO)
+    private lateinit var trackpadGestureDetector: TrackpadGestureDetector
+    private var modifierStateBeforeHold: rocks.pkb.plektra.core.ModifierStateController.LogicalState? = null
+    private var variationInteractedDuringHold: Boolean = false
+    private var modifierDownTimes = mutableMapOf<Int, Long>()
+    // The keyboard view can hold one Ctrl or Alt while the hardware holds the same modifier.
+    private var touchedModifier: Int? = null
+    private var heldByBoth = false
+    private var otherKeyInteractedDuringHold: Boolean = false
+    private var shiftLayerLatched: Boolean = false
+    private var altModifierLayerLatched: Boolean = false
+    private var lastShiftTapUpTime: Long = 0L
+    private var lastAltTapUpTime: Long = 0L
+    private var symTogglePendingOnKeyUp: Boolean = false
+    private var symChordUsedSinceKeyDown: Boolean = false
+    private var symPhysicallyPressed: Boolean = false
+    @Volatile private var trackpadSession = Any()
+    private var nativeTrackpadGestureStart: NativeTrackpadGestureStart? = null
+    private var nativeTrackpadLastX: Float = 0f
+    private var nativeTrackpadLastY: Float = 0f
+    private var nativeTrackpadLastEventTimeUptimeMs: Long = 0L
+    private var nativeTrackpadGestureHandled: Boolean = false
+    private var nativeTrackpadGestureAtMs: Long = 0L
+    private var trackpadDecorMotionView: View? = null
+
+    private val multiTapHandler = Handler(Looper.getMainLooper())
+    private val multiTapController = MultiTapController(
+        handler = multiTapHandler,
+        timeoutMs = MultiTapController.TIMEOUT_MS
+    )
+    private val bounceKeyFilter = BounceKeyFilter()
+    private val clicksPowerShiftTapFilter = ClicksPowerShiftTapFilter()
+    private val accidentalKeyPressFilter = AccidentalKeyPressFilter()
+    private val physicalKeyResolver = PhysicalKeyResolver()
+    private val clicksPowerButtonEventMapper = ClicksPowerButtonEventMapper()
+    private val imeCaptionBarController = ImeCaptionBarController()
+
+    /**
+     * Android's latest request for Plektra's own IME switcher (API 36+). It lives as long as the
+     * service: Android may send it before the window is shown and does not repeat it per show.
+     */
+    internal var imeSwitcherRequested = false
+        private set
+    /** Set once onCreate has built the controllers a status update needs. */
+    private var serviceCreated = false
+    private var imeCaptionBarRetryDecor: View? = null
+    private var dispatchingClicksAccessibilityKeyEvent = false
+    private var replayingProtectedNumberKey = false
+    /** Trace seq of the raw hardware key being handled; 0 outside typing training. */
+    private var tracedKeySeq = 0L
+    private var replayCauseSeq = 0L
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val languageSwitch = LanguageSwitchSession(this, uiHandler)
+    private var switchEditorActive = false
+    // Modifier badge beside the text cursor, and the state of its cursor-update request
+    private val caretBadgeController by lazy {
+        CaretBadgeController(this) { candidatesBarController.modifierIndicatorColors() }
+    }
+    /** True while a modifier is on and the badge can actually be drawn, i.e. while it needs the caret position. */
+    private var caretBadgeMonitoring = false
+    private var cursorUpdatesAccepted = false
+    private var cursorUpdateAttempts = 0
+    private var inputManager: InputManager? = null
+    private var lastObservedAutoSoftwareKeyboardMode: SettingsManager.SoftwareKeyboardMode? = null
+    private var pendingInputDeviceModeRefresh: Runnable? = null
+    private var pendingKeyboardSurfaceTransition: Runnable? = null
+    private var clicksConnectionChangePending: Boolean = false
+    private var clicksDisconnectPending: Boolean = false
+    private val connectedClicksInputDeviceIds = mutableSetOf<Int>()
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            languageSwitch.reset()
+            hangulTaps.interrupt()
+            SoftwareKeyboardAutoDetector.onInputDevicesChanged()
+            val clicksConnected = InputDevice.getDevice(deviceId)
+                ?.takeIf(DeviceSpecific::isClicksPowerKeyboard)
+                ?.let { connectedClicksInputDeviceIds.add(deviceId) } == true
+            if (clicksConnected && ::keyboardVisibilityController.isInitialized) {
+                keyboardVisibilityController.onHardwareKeyboardConnected()
+            }
+            scheduleInputDeviceModeRefresh(clicksConnectionChanged = clicksConnected)
+        }
+
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            languageSwitch.reset()
+            alternateCharacterManager.cancelComposingPresses(deviceId)
+            if (hangulTaps.onDeviceRemoved(deviceId) == HangulDoubleTapController.Release.CANCEL) {
+                currentInputConnection?.let { hangul.releaseDoubleTap(it, cancelled = true) }
+            }
+            clicksPowerShiftTapFilter.resetDevice(deviceId)
+            accidentalKeyPressFilter.resetDevice(deviceId)
+            clicksPowerButtonEventMapper.resetDevice(deviceId)
+            val clicksDisconnected = connectedClicksInputDeviceIds.remove(deviceId)
+            if (
+                clicksDisconnected &&
+                SettingsManager.getClicksCloseInputOnDisconnect(this@PhysicalKeyboardInputMethodService)
+            ) {
+                SoftwareKeyboardAutoDetector.beginClosingInputForClicksDisconnect()
+                requestHideSelf(0)
+            }
+            SoftwareKeyboardAutoDetector.onInputDevicesChanged()
+            scheduleInputDeviceModeRefresh(
+                clicksConnectionChanged = clicksDisconnected,
+                clicksDisconnected = clicksDisconnected
+            )
+        }
+
+        override fun onInputDeviceChanged(deviceId: Int) {
+            languageSwitch.reset()
+            hangulTaps.interrupt()
+            clicksPowerShiftTapFilter.resetDevice(deviceId)
+            accidentalKeyPressFilter.resetDevice(deviceId)
+            clicksPowerButtonEventMapper.resetDevice(deviceId)
+            SoftwareKeyboardAutoDetector.onInputDevicesChanged()
+            val wasClicksKeyboard = deviceId in connectedClicksInputDeviceIds
+            val device = InputDevice.getDevice(deviceId)
+            val isClicksKeyboard = device != null && DeviceSpecific.isClicksPowerKeyboard(device)
+            if (isClicksKeyboard) {
+                connectedClicksInputDeviceIds += deviceId
+            } else {
+                connectedClicksInputDeviceIds -= deviceId
+            }
+            if (!wasClicksKeyboard && isClicksKeyboard && ::keyboardVisibilityController.isInitialized) {
+                keyboardVisibilityController.onHardwareKeyboardConnected()
+            }
+            scheduleInputDeviceModeRefresh(
+                clicksConnectionChanged = wasClicksKeyboard != isClicksKeyboard
+            )
+        }
+    }
+    private var pendingStatusBarUpdate: Runnable? = null
+    private var lastSystemStatusIconResId: Int? = null
+    private var pendingSelectionAutoCapCheck: Runnable? = null
+    private val symPage: Int
+        get() = if (::symLayoutController.isInitialized) symLayoutController.currentSymPage() else 0
+
+    private fun updateInputContextState(info: EditorInfo?, reconnect: Boolean = false) {
+        // Exact Typing: the raw-mode choice also covers WebAPKs (matched via their host browser).
+        val isRawModeApp = SettingsManager.isRawModeApp(this, info?.packageName)
+        inputContextState = InputContextState.fromEditorInfo(info, isRawModeApp)
+        if (!Privacy.interactive(this) || inputContextState.noPersonalizedLearning ||
+            (inputContextState.restrictedReason != null &&
+                inputContextState.restrictedReason != InputContextState.RestrictedReason.LITERAL_ENTRY)) {
+            TouchTraceHub.editorAllowsTrace = false
+        }
+        if (!HangulInputPolicy.supportsEditor(inputContextState)) hangul.finish(currentInputConnection)
+        refreshEditorLayout(reconnect)
+        refreshPasswordLayout()
+        plektraSurfacesBlocked = SettingsManager.arePlektraSurfacesBlocked(this, info?.packageName)
+        // Key correction never touches restricted, literal, raw or typing-training fields.
+        rocks.pkb.plektra.inputmethod.aospkeyboard.KeyCorrection.editorAllowsCorrection =
+            inputContextState.restrictedReason == null && !inputContextState.isAppRawMode && !TouchTraceHub.editorAllowsTrace
+        rocks.pkb.plektra.inputmethod.aospkeyboard.KeyCorrection.invalidateWordContext()
+    }
+
+    /**
+     * Re-reads the surface veto for the current editor after a settings change. A newly blocked
+     * editor also loses every open picker, invisible expansion candidate and keypad decision;
+     * the caller refreshes the bar and the visibility controller, which closes the window.
+     */
+    private fun refreshPlektraSurfaceBlock() {
+        plektraSurfacesBlocked = SettingsManager.arePlektraSurfacesBlocked(this, currentInputEditorInfo?.packageName)
+        // Closes an open clipboard or emoji picker page and drops invisible candidates.
+        symLayoutController.currentSymPage()
+        if (plektraSurfacesBlocked) {
+            if (::textExpansionController.isInitialized) textExpansionController.clear()
+            // Back to the hardware surface: no open keypad decision or field-scoped keypad.
+            hardwareKeypadAutoOpen.settle()
+            endTemporaryKeypad()
+        }
+        if (::smoothCaretOverlayController.isInitialized) refreshSmoothCaretExperiment()
+    }
+
+    private fun markSelectionUpdateSkipAfterCommit() {
+        skipNextSelectionUpdateAfterCommit = true
+        if (SettingsManager.isSuggestionDebugLoggingEnabled(this)) {
+            Log.d(TAG, "markSelectionUpdateSkipAfterCommit() set skip flag")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateNavModeStatusIcon(isActive: Boolean) {
+        // Deprecated but still works on current Android versions; use for quick nav mode indicator.
+        if (isActive) {
+            showStatusIcon(R.drawable.ic_nav_mode_status)
+            lastSystemStatusIconResId = R.drawable.ic_nav_mode_status
+        } else {
+            hideStatusIcon()
+            lastSystemStatusIconResId = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateSystemStatusModifierIcon(
+        snapshot: StatusBarController.StatusSnapshot,
+        effectiveSoftwareKeyboardMode: SettingsManager.SoftwareKeyboardMode
+    ) {
+        if (snapshot.navModeActive) {
+            if (lastSystemStatusIconResId != R.drawable.ic_nav_mode_status) {
+                showStatusIcon(R.drawable.ic_nav_mode_status)
+                lastSystemStatusIconResId = R.drawable.ic_nav_mode_status
+            }
+            return
+        }
+
+        val iconResId = if (
+            rocks.pkb.plektra.KeyboardBarConfiguration.read(this)
+                .presentation(SettingsManager.getSlimModeActive(this)).androidIndicators
+        ) {
+            systemStatusModifierIconResId(snapshot)
+        } else {
+            null
+        }
+
+        if (iconResId == lastSystemStatusIconResId) {
+            return
+        }
+
+        if (iconResId != null) {
+            showStatusIcon(iconResId)
+        } else {
+            hideStatusIcon()
+        }
+        lastSystemStatusIconResId = iconResId
+    }
+
+    private fun systemStatusModifierIconResId(snapshot: StatusBarController.StatusSnapshot): Int? {
+        val shiftState = when {
+            snapshot.capsLockEnabled -> MODIFIER_ICON_LOCKED
+            snapshot.shiftPhysicallyPressed || snapshot.shiftOneShot -> MODIFIER_ICON_ACTIVE
+            else -> MODIFIER_ICON_OFF
+        }
+        val ctrlState = when {
+            snapshot.ctrlLatchActive -> MODIFIER_ICON_LOCKED
+            snapshot.ctrlPhysicallyPressed || snapshot.ctrlOneShot -> MODIFIER_ICON_ACTIVE
+            else -> MODIFIER_ICON_OFF
+        }
+        val altState = when {
+            snapshot.altLatchActive -> MODIFIER_ICON_LOCKED
+            snapshot.altPhysicallyPressed || snapshot.altOneShot -> MODIFIER_ICON_ACTIVE
+            else -> MODIFIER_ICON_OFF
+        }
+
+        return modifierCombinationStatusIconResId(
+            shiftState = shiftState,
+            ctrlState = ctrlState,
+            altState = altState
+        ) ?: if (snapshot.symPage > 0) R.drawable.ic_status_modifier_sym else null
+    }
+
+    private fun modifierCombinationStatusIconResId(
+        shiftState: Int,
+        ctrlState: Int,
+        altState: Int
+    ): Int? = when ("$shiftState$ctrlState$altState") {
+        "001" -> R.drawable.ic_status_modifiers_s0_c0_a1
+        "002" -> R.drawable.ic_status_modifiers_s0_c0_a2
+        "010" -> R.drawable.ic_status_modifiers_s0_c1_a0
+        "011" -> R.drawable.ic_status_modifiers_s0_c1_a1
+        "012" -> R.drawable.ic_status_modifiers_s0_c1_a2
+        "020" -> R.drawable.ic_status_modifiers_s0_c2_a0
+        "021" -> R.drawable.ic_status_modifiers_s0_c2_a1
+        "022" -> R.drawable.ic_status_modifiers_s0_c2_a2
+        "100" -> R.drawable.ic_status_modifiers_s1_c0_a0
+        "101" -> R.drawable.ic_status_modifiers_s1_c0_a1
+        "102" -> R.drawable.ic_status_modifiers_s1_c0_a2
+        "110" -> R.drawable.ic_status_modifiers_s1_c1_a0
+        "111" -> R.drawable.ic_status_modifiers_s1_c1_a1
+        "112" -> R.drawable.ic_status_modifiers_s1_c1_a2
+        "120" -> R.drawable.ic_status_modifiers_s1_c2_a0
+        "121" -> R.drawable.ic_status_modifiers_s1_c2_a1
+        "122" -> R.drawable.ic_status_modifiers_s1_c2_a2
+        "200" -> R.drawable.ic_status_modifiers_s2_c0_a0
+        "201" -> R.drawable.ic_status_modifiers_s2_c0_a1
+        "202" -> R.drawable.ic_status_modifiers_s2_c0_a2
+        "210" -> R.drawable.ic_status_modifiers_s2_c1_a0
+        "211" -> R.drawable.ic_status_modifiers_s2_c1_a1
+        "212" -> R.drawable.ic_status_modifiers_s2_c1_a2
+        "220" -> R.drawable.ic_status_modifiers_s2_c2_a0
+        "221" -> R.drawable.ic_status_modifiers_s2_c2_a1
+        "222" -> R.drawable.ic_status_modifiers_s2_c2_a2
+        else -> null
+    }
+
+    private fun refreshStatusBar() {
+        updateStatusBarText()
+    }
+
+    private fun scheduleInputDeviceModeRefresh(
+        clicksConnectionChanged: Boolean = false,
+        clicksDisconnected: Boolean = false
+    ) {
+        clicksConnectionChangePending = clicksConnectionChangePending || clicksConnectionChanged
+        clicksDisconnectPending = clicksDisconnectPending || clicksDisconnected
+        pendingInputDeviceModeRefresh?.let { uiHandler.removeCallbacks(it) }
+        val refresh = Runnable {
+            pendingInputDeviceModeRefresh = null
+            val didClicksConnectionChange = clicksConnectionChangePending
+            val didClicksDisconnect = clicksDisconnectPending
+            clicksConnectionChangePending = false
+            clicksDisconnectPending = false
+            refreshSoftwareKeyboardModeForConnectedDevices(
+                clicksConnectionChanged = didClicksConnectionChange,
+                clicksDisconnected = didClicksDisconnect
+            )
+            // Device defaults for the caption bar and the panel contour may follow the connected
+            // input devices; re-evaluate them. Stored choices win either way.
+            applyImeCaptionBarVisibility()
+            candidatesBarController.onInputDevicesChanged()
+        }
+        pendingInputDeviceModeRefresh = refresh
+        uiHandler.postDelayed(refresh, 120L)
+    }
+
+    private fun refreshSoftwareKeyboardModeForConnectedDevices(
+        clicksConnectionChanged: Boolean,
+        clicksDisconnected: Boolean
+    ) {
+        alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+        updateStatusBarText()
+        val autoMode = SoftwareKeyboardAutoDetector.resolve(this)
+        val previousAutoMode = lastObservedAutoSoftwareKeyboardMode
+        lastObservedAutoSoftwareKeyboardMode = autoMode
+        val configuredMode = SettingsManager.getSoftwareKeyboardMode(this)
+        val transition = SoftwareKeyboardDeviceTransitionPolicy.plan(
+            configuredMode = configuredMode,
+            previousAutoMode = previousAutoMode,
+            autoMode = autoMode,
+            clicksConnectionChanged = clicksConnectionChanged,
+            clicksDisconnected = clicksDisconnected,
+            closeInputOnClicksDisconnect = SettingsManager.getClicksCloseInputOnDisconnect(this)
+        ) ?: return
+        if (transition.clearTemporaryOverride) {
+            SoftwareKeyboardModeActions.clearTemporaryMode(this)
+        }
+        scheduleKeyboardSurfaceTransition(
+            mode = transition.mode,
+            closeInput = transition.closeInput,
+            requireActiveTextField = SettingsManager.getClicksShowKeyboardOnlyWithTextFocus(this),
+            delayMs = KEYBOARD_DEVICE_SURFACE_TRANSITION_DELAY_MS
+        )
+    }
+
+    private fun scheduleKeyboardSurfaceTransition(
+        mode: SettingsManager.SoftwareKeyboardMode,
+        closeInput: Boolean = false,
+        requireActiveTextField: Boolean = false,
+        delayMs: Long = KEYBOARD_SURFACE_TRANSITION_DELAY_MS
+    ) {
+        pendingKeyboardSurfaceTransition?.let(uiHandler::removeCallbacks)
+        val transition = Runnable {
+            pendingKeyboardSurfaceTransition = null
+            if (::textExpansionController.isInitialized) textExpansionController.clear()
+            invalidateRenderedStatusSnapshot()
+            if (closeInput) {
+                requestHideSelf(0)
+                return@Runnable
+            }
+            keyboardVisibilityController.onKeyboardSurfaceChanged(
+                ensureInputViewShown = mode == SettingsManager.SoftwareKeyboardMode.FORCE_VIRTUAL,
+                requireActiveTextField = requireActiveTextField
+            )
+        }
+        pendingKeyboardSurfaceTransition = transition
+        // A status-bar tap must finish dispatching before its own IME surface is replaced.
+        // Two UI frames avoid InputDispatcher waiting for the disappearing touch target.
+        uiHandler.postDelayed(transition, delayMs)
+    }
+
+    private fun toggleSoftwareKeyboardModeFromStatusBar() {
+        val next = SoftwareKeyboardModeActions.toggleTemporaryMode(this)
+        if (SettingsManager.getSoftwareKeyboardModeToggleToastsEnabled(this)) {
+            val message = SoftwareKeyboardModeActions.labelFor(this, next)
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun applySoftwareKeyboardPageChoice(id: String) {
+        if (!inputContextState.isEditable || !keyboardVisibilityController.allowsSurface()) return
+        SoftwareKeyboardPageChoices.keypadFromId(id)?.let { keypad ->
+            softwareKeypadSession.select(keypad)
+            symLayoutController.closeSymPage()
+            updateStatusBarText()
+            return
+        }
+        val page = SoftwareKeyboardPageChoices.pageFromId(id) ?: return
+        ensureImeSurfaceVisible()
+        symLayoutController.openPage(page)
+        updateStatusBarText()
+    }
+
+    /**
+     * Opens the on-screen keypad for the current field. On a hardware keyboard this switches to the
+     * virtual surface only until the editor changes.
+     */
+    private fun openKeypadForCurrentField() {
+        // App blocking and other surface policies take precedence over every manual entry.
+        if (!inputContextState.isEditable || currentInputConnection == null ||
+            !keyboardVisibilityController.allowsSurface()
+        ) return
+        if (SettingsManager.resolveEffectiveSoftwareKeyboardMode(this) !=
+            SettingsManager.SoftwareKeyboardMode.FORCE_VIRTUAL
+        ) {
+            SettingsManager.beginFieldScopedVirtualKeyboard(this)
+        }
+        ensureImeSurfaceVisible()
+        updateStatusBarText()
+    }
+
+    private fun endTemporaryKeypad() {
+        SettingsManager.endFieldScopedVirtualKeyboard(this)
+    }
+
+    private fun scheduleStatusBarTextUpdate(delayMs: Long = CURSOR_UPDATE_DELAY) {
+        pendingStatusBarUpdate?.let { uiHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingStatusBarUpdate = null
+            updateStatusBarText()
+        }
+        pendingStatusBarUpdate = runnable
+        uiHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelPendingSelectionDrivenUiWork() {
+        pendingStatusBarUpdate?.let { uiHandler.removeCallbacks(it) }
+        pendingStatusBarUpdate = null
+        pendingSelectionAutoCapCheck?.let { uiHandler.removeCallbacks(it) }
+        pendingSelectionAutoCapCheck = null
+    }
+
+    private fun invalidateRenderedStatusSnapshot() {
+        lastRenderedStatusSnapshot = null
+        lastRenderedEmojiMapText = null
+        lastRenderedSymMappings = null
+        lastRenderedStatusInputConnection = null
+        lastRenderedSlimModeActive = null
+        lastRenderedSoftwareKeyboardMode = null
+        lastRenderedModifierIndicators = null
+    }
+
+    private fun checkAutoCapitalizeOnSelectionChange(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int
+    ) {
+        val perfStart = ImePerfLogger.mark()
+        val state = inputContextState
+        try {
+            AutoCapitalizeHelper.checkAutoCapitalizeOnSelectionChange(
+                this,
+                currentInputConnection,
+                shouldDisableAutoCapitalize,
+                oldSelStart,
+                oldSelEnd,
+                newSelStart,
+                newSelEnd,
+                enableShift = { requestAutoCapShiftOneShot() },
+                disableShift = { modifierStateController.clearAutomaticShiftOneShot() },
+                onUpdateStatusBar = { updateStatusBarText() },
+                inputContextState = state
+            )
+        } finally {
+            ImePerfLogger.logDuration(
+                label = "checkAutoCapitalizeOnSelectionChange",
+                startNanos = perfStart,
+                thresholdMs = 8L
+            )
+        }
+    }
+
+    private fun scheduleAutoCapitalizeOnSelectionChange(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int
+    ) {
+        pendingSelectionAutoCapCheck?.let { uiHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingSelectionAutoCapCheck = null
+            checkAutoCapitalizeOnSelectionChange(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+        }
+        pendingSelectionAutoCapCheck = runnable
+        uiHandler.postDelayed(runnable, CURSOR_UPDATE_DELAY * 2)
+    }
+
+    private fun isPureModifierKey(keyCode: Int): Boolean {
+        return keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+            keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+            keyCode == KeyEvent.KEYCODE_CTRL_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
+            keyCode == KeyEvent.KEYCODE_ALT_RIGHT ||
+            keyCode == KEYCODE_SYM
+    }
+
+    private fun isMinimalPhoneHardwareActive(): Boolean {
+        return DeviceSpecific.isMinimalPhoneDevice(physicalKeyboardProfileOverride)
+    }
+
+    private fun openQuickLauncher(): Boolean = QuickLauncherOpener.open(this)
+    
+    @Volatile private var voiceScope: String? = null
+    @Volatile private var voiceRevision = 0L
+
+    private fun canUseVoice(): Boolean = !directBootLocked && Privacy.interactive(this) &&
+        !Privacy.restoring && editorSession?.current() == true && inputContextState.isReallyEditable &&
+        !inputContextState.isPasswordField
+
+    private fun acceptsSpeech(session: Long): Boolean =
+        session == speechEditorSession && speechConnection != null &&
+            speechConnection === currentInputConnection && canUseVoice() && voiceRevision == Privacy.generation &&
+            voiceScope?.let { SpeechConsent.confirmed(this, it) } == true &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun interruptSpeechForEdit() {
+        if (speechConnection != null || pendingSpeechRecognition != null) cancelSpeechRecognition()
+    }
+
+    private fun startSpeechRecognition() {
+        prefixless.clear()
+        languageSwitch.interrupt()
+        hangulTaps.interrupt()
+        // If recognition is already active, toggle it off
+        if (isSpeechRecognitionActive) {
+            stopSpeechRecognition()
+            return
+        }
+        // Speech providers and their credentials live in credential-protected storage.
+        val connection = currentInputConnection ?: return
+        if (!canUseVoice()) return
+        val provider = SpeechSettings.selection(this)
+        if (provider == null || !rocks.pkb.plektra.PublicAccess.offers(provider)) {
+            Toast.makeText(this, displayContext.getString(R.string.voice_unavailable), Toast.LENGTH_LONG).show()
+            return
+        }
+        val requested = SpeechConsent.current(this)
+        if (!SpeechConsent.confirmed(this, requested)) {
+            startActivity(Intent(this, PermissionRequestActivity::class.java).apply {
+                putExtra(PermissionRequestActivity.VOICE_CONFIRMATION, requested)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            })
+            return
+        }
+        interruptSpeechForEdit()
+        voiceScope = requested
+        voiceRevision = Privacy.generation
+        hangul.finish(connection)
+        textInputController.resetDoubleSpace()
+        DeferredPunctuationSpaceTracker.clear()
+        AutoSpaceTracker.clear()
+
+        if (provider != SpeechSettings.selection(this) || !SpeechConsent.confirmed(this, requested)) return
+        if (provider == SpeechProvider.FUTO) {
+            startExternalSpeechRecognition(connection, requested)
+            return
+        }
+
+        // Check microphone permission first
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) 
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            Log.i(TAG, "RECORD_AUDIO permission not granted, requesting...")
+            pendingSpeechRecognition = connection
+            val intent = Intent(this, PermissionRequestActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            startActivity(intent)
+            return
+        }
+        
+        if (provider.isCloud) {
+            if (!rocks.pkb.plektra.PublicAccess.cloudSpeech) return
+            val apiKey = try { SpeechSettings.readKey(this, provider) } catch (_: Exception) { null }
+            if (apiKey.isNullOrBlank()) {
+                Toast.makeText(this, displayContext.getString(R.string.speech_key_missing), Toast.LENGTH_LONG).show()
+                startActivity(Intent(this, rocks.pkb.plektra.SettingsActivity::class.java).apply {
+                    data = android.net.Uri.parse(rocks.pkb.plektra.SettingLinkRegistry.buildLink("speech.credentials"))
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+                return
+            }
+            speechConnection = connection
+            if (cloudSpeechController == null) {
+                val api = SpeechApiClient(canSend = { acceptsSpeech(it.editorSession) })
+                cloudSpeechController = SpeechSessionController(
+                    scope = speechScope,
+                    recorderFactory = { PcmSpeechRecorder(applicationContext, cacheDir = cacheDir) },
+                    liveRecorderFactory = { PcmSpeechRecorder(applicationContext, 24000, cacheDir) },
+                    transcribe = { request, audio -> api.transcribe(request, audio) },
+                    liveTranscriber = OpenAiLiveSpeechClient(canSend = { acceptsSpeech(it.editorSession) }),
+                    canContinue = { request -> acceptsSpeech(request.editorSession) &&
+                        voiceScope == SpeechConsent.scope(request.provider, request.model) },
+                    onPartial = { request, text ->
+                        if (acceptsSpeech(request.editorSession)) {
+                            liveSpeechEditor?.partial(text)
+                            updateSpeechPreview(text)
+                        }
+                    },
+                    prepareRequest = { request ->
+                        api.prepareRequest(request).also { prepared ->
+                            if (!acceptsSpeech(request.editorSession)) throw kotlinx.coroutines.CancellationException()
+                            if (prepared.provider == SpeechProvider.OPENROUTER && prepared.model != request.model) {
+                                SpeechSettings.setModel(this, prepared.provider, prepared.model)
+                            }
+                        }
+                    },
+                    onState = { state -> updateCloudSpeechState(state) },
+                    onLevel = { rms, remaining ->
+                        candidatesBarController.updateMicrophoneAudioLevel(rms)
+                        candidatesBarController.updateSpeechFeedback(false, remaining?.let { ((it + 999) / 1000).toInt() })
+                    },
+                    onResult = { request, audio, result ->
+                        if (acceptsSpeech(request.editorSession)) {
+                            if (editorSession?.canRecord() == true) SpeechUsageStore(this).record(request, audio, result)
+                            if (request.model.protocol == SpeechProtocol.LIVE_TRANSCRIPTION) {
+                                val editor = liveSpeechEditor
+                                liveSpeechEditor = null
+                                editor?.complete(result.text)
+                                suggestionController.onContextReset()
+                            } else if (result.text.isNotBlank()) insertCloudSpeech(result.text, request.languageTag)
+                            if (result.text.isBlank()) {
+                                Toast.makeText(this, displayContext.getString(R.string.speech_recognition_error_no_match), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onError = { error ->
+                        Toast.makeText(this, speechErrorMessage(displayContext, error), Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+            val subtype = getSystemService(InputMethodManager::class.java)?.currentInputMethodSubtype?.localeString()
+            val languageTag = SpeechRecognitionManager.buildRecognitionLanguageTag(subtype, resources.configuration.locales[0])
+            val model = SpeechSettings.model(this, provider)
+            if (provider == SpeechProvider.OPENAI && model.protocol == SpeechProtocol.LIVE_TRANSCRIPTION) {
+                connection.finishComposingText()
+                suggestionController.onContextReset()
+                liveSpeechEditor = SpeechComposingEditor(connection, languageTag,
+                    !shouldDisableAutoCapitalize && SettingsManager.getAutoCapitalizeFirstLetter(this) &&
+                        AutoCapitalizeHelper.shouldAutoCapitalizeAtCursor(this, connection, shouldDisableAutoCapitalize))
+            }
+            cloudSpeechController?.start(SpeechRequest(provider, model, apiKey,
+                languageTag, speechEditorSession, SpeechSettings.silenceMs(this), SpeechSettings.maxDurationMs(this)))
+            return
+        }
+
+        cloudSpeechController?.cancel()
+        speechRecognitionManager?.destroy()
+        val generation = ++systemSpeechGeneration
+        val editorSession = speechEditorSession
+        speechConnection = connection
+        speechRecognitionManager = SpeechRecognitionManager(
+            context = this,
+            inputConnectionProvider = {
+                connection.takeIf { generation == systemSpeechGeneration && acceptsSpeech(editorSession) }
+            },
+            onError = { errorMessage ->
+                if (generation == systemSpeechGeneration) {
+                    hangulTaps.interrupt()
+                    speechConnection = null
+                    uiHandler.post {
+                        if (generation == systemSpeechGeneration) cancelSpeechRecognition()
+                    }
+                    Log.w(TAG, errorMessage)
+                }
+            },
+            onRecognitionStateChanged = { active ->
+                if (generation == systemSpeechGeneration) {
+                    isSpeechRecognitionActive = active
+                    if (!active) {
+                        uiHandler.post {
+                            if (generation == systemSpeechGeneration && !isSpeechRecognitionActive) {
+                                speechRecognitionManager?.destroy()
+                                speechRecognitionManager = null
+                            }
+                        }
+                        hangulTaps.interrupt()
+                        speechConnection = null
+                        speechPreviewWords = emptyList()
+                        candidatesBarController.updateSpeechFeedback(false, null)
+                    }
+                    speechScreenAwakeController.setRecordingActive(active)
+                    if (active) {
+                        modifierStateController.clearAltState()
+                        modifierStateController.clearCtrlState()
+                    }
+                    candidatesBarController.setMicrophoneButtonActive(active)
+                    candidatesBarController.showSpeechRecognitionHint(active)
+                    updateStatusBarText()
+                }
+            },
+            shouldDisableAutoCapitalize = { shouldDisableAutoCapitalize },
+            onAudioLevelChanged = { rms ->
+                if (generation == systemSpeechGeneration) candidatesBarController.updateMicrophoneAudioLevel(rms)
+            },
+            onRecognizedText = { text ->
+                if (generation == systemSpeechGeneration && acceptsSpeech(editorSession)) {
+                    updateSpeechPreview(text)
+                }
+            },
+            onProcessing = {
+                if (generation == systemSpeechGeneration) {
+                    speechScreenAwakeController.setRecordingActive(false)
+                    candidatesBarController.updateSpeechFeedback(true, null)
+                }
+            }
+        )
+        speechRecognitionManager?.startRecognition()
+    }
+
+    private fun startExternalSpeechRecognition(connection: InputConnection, requested: String) {
+        val voiceInput = ExternalSpeechProvider.enabledVoiceInput(this)
+        if (voiceInput == null) {
+            val installed = ExternalSpeechProvider.isAvailable(this)
+            val message = if (installed) R.string.speech_external_enable else R.string.speech_external_missing
+            Toast.makeText(this, displayContext.getString(message), Toast.LENGTH_LONG).show()
+            return
+        }
+        fun eligible() = currentInputConnection === connection && canUseVoice() &&
+            voiceRevision == Privacy.generation && SpeechConsent.confirmed(this, requested) &&
+            SpeechSettings.selection(this) == SpeechProvider.FUTO
+        if (!eligible()) return
+        cancelSpeechRecognition()
+        suggestionController.onContextReset()
+        // Use Android's keyboard hand-off, as in HeliBoard. The voice IME commits
+        // directly to the current editor and returns via switchToPreviousInputMethod.
+        // Do not open FUTO's singleInstance recognition Activity for a result.
+        ExternalSpeechProvider.handOff(this, voiceInput, allowed = ::eligible) { requestOwnShow(InputMethodManager.SHOW_IMPLICIT) }
+    }
+
+    private fun updateSpeechPreview(text: String) {
+        speechPreviewWords = if (inputContextState.shouldDisableSuggestions) emptyList()
+            else text.takeLast(512).trim().split(Regex("\\s+")).filter { it.isNotBlank() }.takeLast(64)
+        updateStatusBarText()
+    }
+
+    private fun updateCloudSpeechState(state: SpeechState) {
+        if (state == SpeechState.IDLE) {
+            hangulTaps.interrupt()
+            speechPreviewWords = emptyList()
+            if (acceptsSpeech(speechEditorSession)) liveSpeechEditor?.finish()
+            liveSpeechEditor = null
+            speechConnection = null
+        }
+        speechScreenAwakeController.setRecordingActive(state == SpeechState.RECORDING)
+        isSpeechRecognitionActive = state != SpeechState.IDLE
+        if (state == SpeechState.RECORDING) {
+            modifierStateController.clearAltState()
+            modifierStateController.clearCtrlState()
+            updateStatusBarText()
+        }
+        candidatesBarController.setMicrophoneButtonActive(isSpeechRecognitionActive)
+        candidatesBarController.showSpeechRecognitionHint(isSpeechRecognitionActive)
+        candidatesBarController.updateSpeechFeedback(state == SpeechState.TRANSCRIBING, null)
+        updateStatusBarText()
+    }
+
+    private fun insertCloudSpeech(text: String, languageTag: String) {
+        prefixless.clear()
+        val connection = currentInputConnection ?: return
+        hangul.finish(connection)
+        val locale = Locale.forLanguageTag(languageTag)
+        var formatted = text.trim()
+        if (!shouldDisableAutoCapitalize && SettingsManager.getAutoCapitalizeFirstLetter(this) &&
+            AutoCapitalizeHelper.shouldAutoCapitalizeAtCursor(this, connection, shouldDisableAutoCapitalize)) {
+            formatted = formatted.replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
+        }
+        val before = connection.getTextBeforeCursor(1, 0)?.lastOrNull()
+        if (before?.isLetterOrDigit() == true) formatted = " $formatted"
+        val after = connection.getTextAfterCursor(1, 0)?.firstOrNull()
+        if (after == null || after.isLetterOrDigit()) formatted += " "
+        connection.commitText(formatted, 1)
+        suggestionController.onContextReset()
+    }
+
+    private fun stopSpeechRecognition() {
+        hangulTaps.interrupt()
+        if (cloudSpeechController?.state != null && cloudSpeechController?.state != SpeechState.IDLE) {
+            cloudSpeechController?.toggleStop()
+        } else speechRecognitionManager?.stopRecognition()
+    }
+
+    private fun cancelSpeechRecognition() {
+        hangulTaps.interrupt()
+        pendingSpeechRecognition = null
+        cloudSpeechController?.cancel()
+        speechRecognitionManager?.cancelRecognition()
+        speechConnection = null
+        ++speechEditorSession
+        ++systemSpeechGeneration
+        speechRecognitionManager?.destroy()
+        speechRecognitionManager = null
+        isSpeechRecognitionActive = false
+        speechPreviewWords = emptyList()
+        speechScreenAwakeController.release()
+        if (::candidatesBarController.isInitialized) {
+            candidatesBarController.setMicrophoneButtonActive(false)
+            candidatesBarController.showSpeechRecognitionHint(false)
+            candidatesBarController.updateSpeechFeedback(false, null)
+        }
+    }
+
+    private fun getSuggestionSettings(): SuggestionSettings {
+        val suggestionsEnabled = rocks.pkb.plektra.KeyboardBarConfiguration.read(this)
+            .presentation(SettingsManager.getSlimModeActive(this)).suggestions
+        return SuggestionSettings(
+            textReplacementsEnabled = SettingsManager.getAutoCorrectEnabled(this),
+            suggestionsEnabled = suggestionsEnabled && !Privacy.restoring && !inputContextState.shouldDisableSuggestions,
+            personalizationEnabled = editorSession?.canRecord() == true && SettingsManager.getSuggestionsPersonalizationEnabled(this) &&
+                !inputContextState.shouldDisablePersonalizedLearning && !usesBundledHangul,
+            starterWordsEnabled = SettingsManager.getSuggestionStarterWordsEnabled(this),
+            showAddWordButton = SettingsManager.getSuggestionsAddWordButtonEnabled(this),
+            autoLearnThreshold = SettingsManager.getSuggestionsAutoLearnThreshold(this),
+            accentMatching = SettingsManager.getAccentMatchingEnabled(this),
+            autoReplaceOnSpaceEnter = SettingsManager.isAutoReplaceOnSpaceEnterActive(this),
+            maxAutoReplaceDistance = SettingsManager.getMaxAutoReplaceDistance(this),
+            maxSuggestions = 3,
+            useKeyboardProximity = SettingsManager.getUseKeyboardProximity(this),
+            useEditTypeRanking = SettingsManager.getUseEditTypeRanking(this),
+            frenchPunctuationSpacing = SettingsManager.shouldApplyFrenchPunctuationSpacing(this),
+            commaSpace = SettingsManager.getCommaSpace(this),
+            autoSpacePunctuation = SettingsManager.getAutoSpacePunctuation(this)
+        )
+    }
+
+    private fun clearAltOnBoundaryIfNeeded(keyCode: Int, updateStatusBar: () -> Unit) {
+        if (!clearAltOnSpaceEnabled) return
+        val isBoundary = keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_ENTER
+        if (!isBoundary) return
+        val hasAlt = altLatchActive || altOneShot
+        if (!hasAlt) return
+        if (altLatchActive && SettingsManager.getAltLatchStaysOnSpace(this)) {
+            altOneShot = false
+            updateStatusBar()
+            return
+        }
+        modifierStateController.clearAltState()
+        updateStatusBar()
+    }
+
+    private fun sendCtrlShortcut(keyCode: Int, shift: Boolean = false): Boolean {
+        prefixless.clear()
+        val ic = currentInputConnection ?: return false
+        interruptSpeechForEdit()
+        hangul.finish(ic)
+        val now = System.currentTimeMillis()
+        val metaState = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or
+            if (shift) {
+                KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            } else {
+                0
+            }
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState))
+        return true
+    }
+
+    /**
+     * Resolves a meaningful editor action for Enter. Returns null for unspecified fields
+     * or when actions are explicitly disabled. Works for both single-line and multiline fields.
+     */
+    private fun resolveEditorAction(info: EditorInfo?): Int? {
+        if (info == null) return null
+        val imeOptions = info.imeOptions
+        if (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0) {
+            return null
+        }
+
+        if (usesBundledHangul && info.actionId != 0 && !info.actionLabel.isNullOrEmpty()) return info.actionId
+        val action = when {
+            info.actionId != 0 -> info.actionId
+            else -> imeOptions and EditorInfo.IME_MASK_ACTION
+        }
+
+        return when (action) {
+            EditorInfo.IME_ACTION_GO,
+            EditorInfo.IME_ACTION_SEARCH,
+            EditorInfo.IME_ACTION_SEND,
+            EditorInfo.IME_ACTION_NEXT,
+            EditorInfo.IME_ACTION_DONE,
+            EditorInfo.IME_ACTION_PREVIOUS -> action
+            else -> null
+        }
+    }
+
+    /**
+     * Resolves the editor action to dispatch when the user explicitly configured
+     * [SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION] for an app, falling back to
+     * [EditorInfo.IME_ACTION_SEND].
+     *
+     * A multiline editor that sets [EditorInfo.IME_FLAG_NO_ENTER_ACTION] still counts with a
+     * custom [EditorInfo.actionId] or a send-like action (Send, Search, Go), as some chat and
+     * AI apps submit only through those. Next, Done and Previous there are usually the
+     * framework's default for a text field without its own action, so they send instead.
+     */
+    private fun resolveConfiguredSendEditorAction(info: EditorInfo?): Int {
+        if (info == null) return EditorInfo.IME_ACTION_SEND
+        if (info.actionId != 0) return info.actionId
+        val maskedAction = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
+        return when (maskedAction) {
+            EditorInfo.IME_ACTION_GO,
+            EditorInfo.IME_ACTION_SEARCH,
+            EditorInfo.IME_ACTION_SEND -> maskedAction
+            EditorInfo.IME_ACTION_NEXT,
+            EditorInfo.IME_ACTION_DONE,
+            EditorInfo.IME_ACTION_PREVIOUS ->
+                if (noEnterAction) EditorInfo.IME_ACTION_SEND else maskedAction
+            else -> EditorInfo.IME_ACTION_SEND
+        }
+    }
+
+    private fun resolveAppEnterBehavior(info: EditorInfo?, actionId: Int?): String? {
+        val packageName = info?.packageName ?: return null
+        if (!SettingsManager.getAppEnterBehaviorEnabled(this)) return null
+
+        val override = SettingsManager.getAppEnterBehaviorOverrides(this)
+            .firstOrNull { it.packageName == packageName }
+            ?.behavior
+        if (override != null) {
+            return override.takeUnless { it == SettingsManager.ENTER_BEHAVIOR_APP_DEFAULT }
+        }
+        // KakaoTalk advertises Send when Enter sends, but disables editor actions
+        // when Enter inserts a newline. Never infer Send just from the package.
+        if (packageName == KAKAO_TALK_PACKAGE_NAME) {
+            if (!usesBundledHangul || !HangulInputPolicy.supportsEditor(inputContextState) ||
+                info.inputType and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE == 0 ||
+                info.actionId != 0 || actionId != EditorInfo.IME_ACTION_SEND ||
+                SettingsManager.getAppEnterBehaviorPreset(this) != SettingsManager.ENTER_BEHAVIOR_PRESET_ENTER_SEND_SHIFT_NEWLINE
+            ) return null
+            return SettingsManager.ENTER_BEHAVIOR_ENTER_SEND_SHIFT_NEWLINE
+        }
+        if (packageName !in MESSENGER_ENTER_BEHAVIOR_PACKAGES) return null
+        // Do not turn the editor's native Enter into Send merely because the app is
+        // in the built-in list. An explicit app rule or user-selected preset still wins.
+        if (usesBundledHangul && actionId == null &&
+            !SettingsManager.hasAppEnterBehaviorPreset(this)
+        ) return null
+
+        return when (SettingsManager.getAppEnterBehaviorPreset(this)) {
+            SettingsManager.ENTER_BEHAVIOR_PRESET_ENTER_SEND_SHIFT_NEWLINE ->
+                if (packageName == DISCORD_PACKAGE_NAME) {
+                    null
+                } else {
+                    SettingsManager.ENTER_BEHAVIOR_ENTER_SEND_SHIFT_NEWLINE
+                }
+            SettingsManager.ENTER_BEHAVIOR_PRESET_ENTER_NEWLINE_CTRL_SEND ->
+                SettingsManager.ENTER_BEHAVIOR_ENTER_NEWLINE_CTRL_SEND
+            SettingsManager.ENTER_BEHAVIOR_PRESET_ENTER_NEWLINE_ONLY ->
+                SettingsManager.ENTER_BEHAVIOR_ENTER_NEWLINE
+            else -> null
+        }
+    }
+
+    private fun resolveAppEnterAdditionalSendShortcut(info: EditorInfo?): String {
+        val packageName = info?.packageName ?: return SettingsManager.ENTER_ADDITIONAL_SEND_SHORTCUT_NONE
+        if (!SettingsManager.getAppEnterBehaviorEnabled(this)) return SettingsManager.ENTER_ADDITIONAL_SEND_SHORTCUT_NONE
+
+        return SettingsManager.getAppEnterBehaviorOverrides(this)
+            .firstOrNull { it.packageName == packageName }
+            ?.additionalSendShortcut
+            ?: SettingsManager.ENTER_ADDITIONAL_SEND_SHORTCUT_NONE
+    }
+
+    private fun hasExplicitEditorActionSendStrategy(info: EditorInfo?): Boolean {
+        val packageName = info?.packageName ?: return false
+        return SettingsManager.getAppEnterBehaviorOverrides(this)
+            .firstOrNull { it.packageName == packageName }
+            ?.sendStrategy == SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION
+    }
+
+    private fun resolveAppEnterSendStrategy(info: EditorInfo?): String? {
+        val packageName = info?.packageName ?: return null
+        if (!SettingsManager.getAppEnterBehaviorEnabled(this)) return null
+
+        val override = SettingsManager.getAppEnterBehaviorOverrides(this)
+            .firstOrNull { it.packageName == packageName }
+        val configuredStrategy = override?.sendStrategy
+            ?: SettingsManager.ENTER_SEND_STRATEGY_AUTO
+        if (configuredStrategy != SettingsManager.ENTER_SEND_STRATEGY_AUTO) {
+            return configuredStrategy
+        }
+
+        return when {
+            packageName == DISCORD_PACKAGE_NAME -> SettingsManager.ENTER_SEND_STRATEGY_PLAIN_ENTER
+            packageName in ENTER_BEHAVIOR_SEND_ACTION_PACKAGES || packageName == KAKAO_TALK_PACKAGE_NAME ->
+                SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION
+            override != null -> SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION
+            else -> null
+        }
+    }
+
+    private fun consumeUnsupportedEnterSend(
+        keyCode: Int,
+        event: KeyEvent?,
+        outputKeyCodeName: String
+    ): Boolean {
+        val hadCtrl = ctrlLatchFromNavMode ||
+            ctrlLatchActive ||
+            ctrlOneShot ||
+            ctrlPressed ||
+            ctrlPhysicallyPressed ||
+            navModeController.isNavModeActive()
+        if (hadCtrl) {
+            val wasNavModeLatched = ctrlLatchFromNavMode || navModeController.isNavModeActive()
+            modifierStateController.clearCtrlState(resetPressedState = false)
+            if (wasNavModeLatched) {
+                navModeController.cancelNotification()
+                navModeController.refreshNavModeState()
+            }
+            updateStatusBarText()
+        }
+        notifyDebugKeyEvent(
+            keyCode,
+            event,
+            "KEY_DOWN",
+            origin = "ime_service",
+            outputKeyCode = null,
+            outputKeyCodeName = outputKeyCodeName
+        )
+        return true
+    }
+
+    private fun prepareEnter(input: InputConnection): Boolean {
+        val session = editorSession
+        if (input !== currentInputConnection || session?.current() == false) return false
+        if (!finishedHangulForEnter) {
+            try { input.finishComposingText() } catch (_: RuntimeException) { return false }
+        }
+        return input === currentInputConnection && editorSession === session && session?.current() != false
+    }
+
+    private fun dispatchEnterPair(input: InputConnection, down: KeyEvent, up: KeyEvent): Boolean {
+        val session = editorSession
+        return try {
+            val accepted = input.sendKeyEvent(down)
+            if (input !== currentInputConnection || session !== editorSession || session?.current() == false) return false
+            input.sendKeyEvent(up) && accepted
+        } catch (_: RuntimeException) { false }
+    }
+
+    private fun performPlainEnterSend(
+        keyCode: Int,
+        inputConnection: InputConnection,
+        event: KeyEvent?,
+        outputKeyCodeName: String
+    ): Boolean {
+        if (!commandPress.claim(hardwareDown) || !prepareEnter(inputConnection)) return true
+        val now = SystemClock.uptimeMillis()
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0)
+        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0)
+        val performed = dispatchEnterPair(inputConnection, down, up)
+        val wasNavModeLatched = ctrlLatchFromNavMode || navModeController.isNavModeActive()
+        modifierStateController.clearCtrlState(resetPressedState = false)
+        if (wasNavModeLatched) {
+            navModeController.cancelNotification()
+            navModeController.refreshNavModeState()
+        }
+        updateStatusBarText()
+        if (performed) {
+            suggestionController.onContextReset()
+        }
+        notifyDebugKeyEvent(
+            keyCode,
+            event,
+            "KEY_DOWN",
+            origin = "ime_service",
+            outputKeyCode = KeyEvent.KEYCODE_ENTER,
+            outputKeyCodeName = if (performed) outputKeyCodeName else "${outputKeyCodeName}_rejected"
+        )
+        return true
+    }
+
+    private fun performCtrlEnterSend(
+        keyCode: Int,
+        inputConnection: InputConnection,
+        event: KeyEvent?,
+        outputKeyCodeName: String
+    ): Boolean {
+        if (!commandPress.claim(hardwareDown) || !prepareEnter(inputConnection)) return true
+        val now = SystemClock.uptimeMillis()
+        val metaState = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, metaState)
+        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, metaState)
+        val performed = dispatchEnterPair(inputConnection, down, up)
+        val wasNavModeLatched = ctrlLatchFromNavMode || navModeController.isNavModeActive()
+        modifierStateController.clearCtrlState(resetPressedState = false)
+        if (wasNavModeLatched) {
+            navModeController.cancelNotification()
+            navModeController.refreshNavModeState()
+        }
+        updateStatusBarText()
+        if (performed) {
+            suggestionController.onContextReset()
+        }
+        notifyDebugKeyEvent(
+            keyCode,
+            event,
+            "KEY_DOWN",
+            origin = "ime_service",
+            outputKeyCode = KeyEvent.KEYCODE_ENTER,
+            outputKeyCodeName = if (performed) outputKeyCodeName else "${outputKeyCodeName}_rejected"
+        )
+        return true
+    }
+
+    private fun isShiftModifierActive(event: KeyEvent?): Boolean {
+        return event?.isShiftPressed == true || shiftPressed || shiftOneShot || shiftLayerLatched
+    }
+
+    private fun isCtrlModifierActive(event: KeyEvent?): Boolean {
+        return event?.isCtrlPressed == true ||
+            ctrlPressed ||
+            ctrlPhysicallyPressed ||
+            ctrlLatchActive ||
+            ctrlOneShot ||
+            ctrlLatchFromNavMode
+    }
+
+    private fun commitEnterNewline(
+        keyCode: Int,
+        inputConnection: InputConnection,
+        event: KeyEvent?,
+        outputKeyCodeName: String
+    ): Boolean {
+        if (!prepareEnter(inputConnection)) return true
+        val editor = editorSession
+        val sent = try { inputConnection.commitText("\n", 1) } catch (_: RuntimeException) { false }
+        if (!sent || editorSession !== editor || inputConnection !== currentInputConnection) return true
+        textInputController.handleAutoCapAfterEnter(
+            keyCode,
+            inputConnection,
+            shouldDisableAutoCapitalize
+        ) { updateStatusBarText() }
+        suggestionController.onContextReset()
+        notifyDebugKeyEvent(
+            keyCode,
+            event,
+            "KEY_DOWN",
+            origin = "ime_service",
+            unicodeCharOverride = '\n'.code,
+            outputKeyCode = null,
+            outputKeyCodeName = outputKeyCodeName
+        )
+        return true
+    }
+
+    private fun performEnterEditorAction(
+        keyCode: Int,
+        actionId: Int,
+        inputConnection: InputConnection,
+        event: KeyEvent?,
+        consumeCtrlState: Boolean = false
+    ): Boolean {
+        if (!commandPress.claim(hardwareDown) || !prepareEnter(inputConnection)) return true
+        val session = editorSession
+        if (consumeCtrlState) {
+            val wasNav = ctrlLatchFromNavMode || navModeController.isNavModeActive()
+            modifierStateController.clearCtrlState(resetPressedState = false)
+            if (wasNav) {
+                navModeController.cancelNotification()
+                navModeController.refreshNavModeState()
+            }
+            updateStatusBarText()
+        }
+        if (session !== editorSession || currentInputConnection !== inputConnection) return true
+        val performed = try { inputConnection.performEditorAction(actionId) } catch (_: RuntimeException) { false }
+        if (session !== editorSession || currentInputConnection !== inputConnection) return true
+        if (performed) {
+            textInputController.handleAutoCapAfterEnter(keyCode, inputConnection, shouldDisableAutoCapitalize) {
+                updateStatusBarText()
+            }
+            suggestionController.onContextReset()
+        }
+        notifyDebugKeyEvent(keyCode, event, "KEY_DOWN", origin = "ime_service", outputKeyCode = null,
+            outputKeyCodeName = if (performed) "editor_action_$actionId" else "editor_action_${actionId}_rejected")
+        // A negative/late reply is not permission to send the original Enter too.
+        return true
+    }
+
+    private fun performConfiguredAppEnterSend(
+        keyCode: Int,
+        info: EditorInfo?,
+        inputConnection: InputConnection,
+        event: KeyEvent?,
+        consumeCtrlState: Boolean
+    ): Boolean {
+        return when (resolveAppEnterSendStrategy(info)) {
+            SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION -> {
+                // An explicit per-app choice also uses a custom or send-like action that the
+                // editor disables for Enter; the automatic messenger default keeps sending then.
+                val actionId = if (hasExplicitEditorActionSendStrategy(info)) {
+                    resolveConfiguredSendEditorAction(info)
+                } else {
+                    resolveEditorAction(info) ?: EditorInfo.IME_ACTION_SEND
+                }
+                performEnterEditorAction(
+                    keyCode = keyCode,
+                    actionId = actionId,
+                    inputConnection = inputConnection,
+                    event = event,
+                    consumeCtrlState = consumeCtrlState
+                )
+            }
+            SettingsManager.ENTER_SEND_STRATEGY_CTRL_ENTER ->
+                performCtrlEnterSend(keyCode, inputConnection, event, "app_ctrl_enter_send")
+            SettingsManager.ENTER_SEND_STRATEGY_PLAIN_ENTER ->
+                performPlainEnterSend(keyCode, inputConnection, event, "app_plain_enter_send")
+            else -> consumeUnsupportedEnterSend(keyCode, event, "app_enter_send_unsupported")
+        }
+    }
+
+    /**
+     * Executes the field's editor action on Enter (e.g., Search/Go/Done) instead of inserting
+     * a newline. Works for both single-line and multiline fields if they have an IME action configured.
+     * Nav mode keeps its own Enter remapping, so we skip it here.
+     */
+    private fun handleEnterAsEditorAction(
+        keyCode: Int,
+        info: EditorInfo?,
+        inputConnection: InputConnection?,
+        event: KeyEvent?,
+        manualShiftOneShot: Boolean,
+        ctrlActiveBeforePrelude: Boolean = false
+    ): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_ENTER) {
+            return false
+        }
+
+        val ic = inputConnection ?: return false
+        val actionId = resolveEditorAction(info)
+        val ctrlActiveForEnter = ctrlActiveBeforePrelude || isCtrlModifierActive(event)
+        val symEnterSendActive =
+            symTogglePendingOnKeyUp &&
+                resolveAppEnterAdditionalSendShortcut(info) == SettingsManager.ENTER_ADDITIONAL_SEND_SHORTCUT_SYM_ENTER
+
+        if (symEnterSendActive) {
+            symChordUsedSinceKeyDown = true
+            symTogglePendingOnKeyUp = false
+            return performConfiguredAppEnterSend(
+                keyCode = keyCode,
+                info = info,
+                inputConnection = ic,
+                event = event,
+                consumeCtrlState = false
+            )
+        }
+
+        val behavior = resolveAppEnterBehavior(info, actionId)
+        when (behavior) {
+            SettingsManager.ENTER_BEHAVIOR_ENTER_NEWLINE -> {
+                if (navModeController.isNavModeActive() && ctrlActiveForEnter) {
+                    return performConfiguredAppEnterSend(
+                        keyCode = keyCode,
+                        info = info,
+                        inputConnection = ic,
+                        event = event,
+                        consumeCtrlState = true
+                    )
+                }
+                return commitEnterNewline(keyCode, ic, event, "app_enter_newline")
+            }
+            SettingsManager.ENTER_BEHAVIOR_ENTER_NEWLINE_CTRL_SEND -> {
+                if (!ctrlActiveForEnter) {
+                    return commitEnterNewline(keyCode, ic, event, "app_enter_newline")
+                }
+                return performConfiguredAppEnterSend(
+                    keyCode = keyCode,
+                    info = info,
+                    inputConnection = ic,
+                    event = event,
+                    consumeCtrlState = true
+                )
+            }
+            SettingsManager.ENTER_BEHAVIOR_ENTER_SEND_SHIFT_NEWLINE -> {
+                if (ctrlActiveForEnter) {
+                    return performConfiguredAppEnterSend(
+                        keyCode = keyCode,
+                        info = info,
+                        inputConnection = ic,
+                        event = event,
+                        consumeCtrlState = true
+                    )
+                }
+                if (manualShiftOneShot || isShiftModifierActive(event)) {
+                    if (!commandPress.claim(hardwareDown)) return true
+                    return commitEnterNewline(keyCode, ic, event, "app_shift_enter_newline")
+                }
+                return performConfiguredAppEnterSend(
+                    keyCode = keyCode,
+                    info = info,
+                    inputConnection = ic,
+                    event = event,
+                    consumeCtrlState = false
+                )
+            }
+        }
+
+        if (navModeController.isNavModeActive()) {
+            return false
+        }
+        return actionId?.let { performEnterEditorAction(keyCode, it, ic, event) } ?: false
+    }
+
+    private fun allowKeyDiagnostics(): Boolean =
+        editorSession?.canRecord() == true &&
+            !inputContextState.isSnippetEditor && !usesBundledHangul
+
+    private fun notifyDebugKeyEvent(
+        keyCode: Int,
+        event: KeyEvent?,
+        action: String,
+        origin: String,
+        unicodeCharOverride: Int? = null,
+        outputKeyCode: Int? = null,
+        outputKeyCodeName: String? = null
+    ) {
+        if (!allowKeyDiagnostics()) return
+        KeyboardEventTracker.notifyKeyEvent(
+            keyCode = keyCode,
+            event = event,
+            action = action,
+            origin = origin,
+            altLatchActive = altLatchActive,
+            altOneShot = altOneShot,
+            shiftLatchActive = shiftLayerLatched,
+            ctrlLatchActive = ctrlLatchActive,
+            symPage = symPage,
+            resolvedLayout = activeKeyboardLayoutName,
+            unicodeCharOverride = unicodeCharOverride,
+            outputKeyCode = outputKeyCode,
+            outputKeyCodeName = outputKeyCodeName
+        )
+    }
+
+    private val keyEventTextOutput = KeyEventTextOutput()
+
+    private fun handleKeyEventInput(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {
+            inputEventRouter.handleAltModifierKeyDown(
+                keyCode, event, modifierStateController, symLayoutController,
+                { updateStatusBarText() }, { startSpeechRecognition() }
+            )
+            return true
+        }
+        if (event == null || event.isCtrlPressed || event.isMetaPressed || event.isSymPressed ||
+            ctrlPressed || ctrlLatchActive || ctrlOneShot || navModeController.isNavModeActive()) return false
+        val ic = currentInputConnection ?: return false
+        keyEventTextOutput.textForRepeat(keyCode, event)?.let {
+            return keyEventTextOutput.sendText(keyCode, it, ic)
+        }
+        clearAltOnBoundaryIfNeeded(keyCode) { updateStatusBarText() }
+        if (!event.isAltPressed && !altPressed && !altLatchActive && !altOneShot) return false
+        val handled = inputEventRouter.handleAltModifiedKey(
+            keyCode = keyCode,
+            event = event,
+            inputConnection = ic,
+            alternateCharacterManager = alternateCharacterManager,
+            updateStatusBar = { updateStatusBarText() },
+            textOutput = { keyEventTextOutput.sendText(keyCode, it, ic) },
+            callSuperWithKey = { _, _ -> false }
+        )
+        if (handled) {
+            altOneShot = false
+            updateStatusBarText()
+        }
+        return handled
+    }
+
+    private fun resolveAltMappedUnicodeForDebug(
+        keyCode: Int,
+        altActive: Boolean
+    ): Int? {
+        if (!altActive) return null
+        val mapped = alternateCharacterManager.getAltModifierMappings()[keyCode] ?: return null
+        if (mapped.isEmpty()) return null
+        return mapped.codePointAt(0)
+    }
+
+    private fun handleSuggestionsUpdated(suggestions: List<SuggestionResult>) {
+        val safeSuggestions = when {
+            Privacy.restoring || editorSession?.current() != true || inputContextState.shouldDisableSuggestions -> emptyList()
+            !getSuggestionSettings().personalizationEnabled -> suggestions.filter { it.isNeutral }
+            else -> suggestions
+        }
+        invalidateRenderedStatusSnapshot()
+        latestSuggestionResults = safeSuggestions
+        DebugCaptureStore.recordSuggestionsUpdated(safeSuggestions)
+        scheduleStatusBarTextUpdate()
+    }
+
+    private fun visibleSuggestionStrings(): List<String> {
+        if (latestSuggestionResults.isEmpty() || editorSession?.suggestion == null) return emptyList()
+
+        val hasWordStartSuggestion = latestSuggestionResults.any {
+            it.kind == SuggestionKind.NEXT_WORD || it.kind == SuggestionKind.STARTER_WORD
+        }
+        val forceWordStartCapital = if (hasWordStartSuggestion) {
+            val modifierSnapshot = modifierStateController.snapshot()
+            modifierSnapshot.capsLockEnabled ||
+                modifierSnapshot.shiftPhysicallyPressed ||
+                modifierSnapshot.shiftOneShot ||
+                shiftLayerLatched
+        } else {
+            false
+        }
+        val locale = getLocaleFromSubtype()
+
+        return latestSuggestionResults.map { suggestion ->
+            when (suggestion.kind) {
+                SuggestionKind.NEXT_WORD,
+                SuggestionKind.STARTER_WORD -> recaseWordStartSuggestion(
+                    suggestion.candidate,
+                    forceWordStartCapital,
+                    locale
+                )
+                SuggestionKind.CURRENT_WORD -> suggestion.candidate
+            }
+        }
+    }
+
+    private fun recaseWordStartSuggestion(
+        candidate: String,
+        forceLeadingCapital: Boolean,
+        locale: Locale
+    ): String {
+        val firstLetterIndex = candidate.indexOfFirst { it.isLetter() }
+        if (firstLetterIndex < 0) return candidate
+
+        val firstLetter = candidate[firstLetterIndex]
+        val replacement = if (forceLeadingCapital) {
+            firstLetter.titlecase(locale)
+        } else {
+            firstLetter.lowercase(locale)
+        }
+        return candidate.substring(0, firstLetterIndex) +
+            replacement +
+            candidate.substring(firstLetterIndex + 1)
+    }
+
+    private fun autoCapContextKey(): String? {
+        val ic = currentInputConnection ?: return null
+        return try {
+            val before = ic.getTextBeforeCursor(200, 0)?.toString() ?: return null
+            val after = ic.getTextAfterCursor(1, 0)?.toString().orEmpty()
+            "$before|$after"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun suppressAutoCapAtCurrentCursor() {
+        suppressedAutoCapContextKey = autoCapContextKey()
+    }
+
+    private fun suppressAutoCapRenderingAtCursorIfNeeded() {
+        if (!SettingsManager.getAutoCapitalizeRespectManualShiftOff(this)) {
+            clearAutoCapSuppression()
+            return
+        }
+        if (
+            AutoCapitalizeHelper.shouldAutoCapitalizeAtCursor(
+                context = this,
+                inputConnection = currentInputConnection,
+                shouldDisableAutoCapitalize = shouldDisableAutoCapitalize
+            )
+        ) {
+            suppressAutoCapAtCurrentCursor()
+        }
+    }
+
+    private fun clearAutoCapSuppression() {
+        suppressedAutoCapContextKey = null
+    }
+
+    private fun isAutoCapSuppressedAtCursor(): Boolean {
+        val suppressed = suppressedAutoCapContextKey ?: return false
+        return autoCapContextKey() == suppressed
+    }
+
+    private fun requestAutoCapShiftOneShot(): Boolean {
+        if (!LayoutMappingRepository.supportsAutoCapitalization) return false
+        if (isAutoCapSuppressedAtCursor()) return false
+        return modifierStateController.requestShiftOneShotFromAutoCap()
+    }
+    
+    
+
+    /**
+     * Initializes the input context for a field.
+     * This method contains all common initialization logic that must run
+     * regardless of whether input view or candidates view is shown.
+     */
+    private fun initializeInputContext(restarting: Boolean) {
+        if (restarting) {
+            return
+        }
+        
+        val state = inputContextState
+        val isEditable = state.isEditable
+        val isReallyEditable = state.isReallyEditable
+        val canCheckAutoCapitalize = isEditable && !shouldDisableAutoCapitalize
+        
+        if (!isReallyEditable) {
+            isInputViewActive = false
+            
+            if (canCheckAutoCapitalize) {
+                AutoCapitalizeHelper.checkAndEnableAutoCapitalize(
+                    this,
+                    currentInputConnection,
+                    shouldDisableAutoCapitalize,
+                    enableShift = { requestAutoCapShiftOneShot() },
+                    disableShift = { modifierStateController.clearAutomaticShiftOneShot() },
+                    onUpdateStatusBar = { updateStatusBarText() }
+                )
+            }
+            return
+        }
+        
+        isInputViewActive = true
+        
+        enforceSmartFeatureDisabledState()
+        
+        if (ctrlLatchFromNavMode && ctrlLatchActive) {
+            val inputConnection = currentInputConnection
+            if (inputConnection != null) {
+                navModeController.exitNavMode()
+            }
+        }
+        
+        AutoCapitalizeHelper.checkAndEnableAutoCapitalize(
+            this,
+            currentInputConnection,
+            shouldDisableAutoCapitalize,
+            enableShift = { requestAutoCapShiftOneShot() },
+            disableShift = { modifierStateController.clearAutomaticShiftOneShot() },
+            onUpdateStatusBar = { updateStatusBarText() }
+        )
+        
+        symLayoutController.restoreSymPageIfNeeded { updateStatusBarText() }
+        
+        alternateCharacterManager.reloadLongPressThreshold()
+        alternateCharacterManager.resetTransientState()
+    }
+    
+    private fun enforceSmartFeatureDisabledState() {
+        // The candidates surface also contains Plektra's hardware-keyboard status bar.
+        // Individual smart features hide their own content; the surface itself stays visible.
+        deactivateVariations()
+    }
+    
+    /**
+     * Loads keyboard layout using the central resolver (auto-by-locale or manual override).
+     */
+    private fun loadKeyboardLayout() {
+        hangul.finish(currentInputConnection)
+        val layoutName = try {
+            val imm = getSystemService(InputMethodManager::class.java)
+            val currentSubtype = imm.currentInputMethodSubtype
+            hangulStyle = HangulInputPolicy.supportsStyle(currentSubtype)
+            resolveEditorLayout(currentSubtype)
+        } catch (e: Exception) {
+            ordinaryLayout = null
+            hangulStyle = false
+            Log.w(TAG, "Error getting layout from subtype, using preferences")
+            SettingsManager.getKeyboardLayout(this)
+        }
+        activeKeyboardLayoutName = layoutName
+        installLayout(layoutName)
+        Log.d(TAG, "Keyboard layout loaded: $layoutName")
+    }
+    
+    /**
+     * Gets the character from the selected keyboard layout for a given keyCode and shift state.
+     * If the keyCode is mapped in the layout, returns that character.
+     * Otherwise, returns the character from the event (if available).
+     * This ensures that keyboard layouts work correctly regardless of Android's system layout settings.
+     */
+    private fun getCharacterFromLayout(keyCode: Int, event: KeyEvent?, isShift: Boolean): Char? {
+        // First, try to get the character from the selected layout
+        val layoutChar = LayoutMappingRepository.getCharacter(keyCode, isShift)
+        if (layoutChar != null) {
+            return layoutChar
+        }
+        // If not mapped in layout, fall back to event's unicode character
+        if (event != null && event.unicodeChar != 0) {
+            return event.unicodeChar.toChar()
+        }
+        return null
+    }
+    
+    /**
+     * Gets the text from the selected keyboard layout, all of it when the key types several
+     * characters (Uyghur Shift+L types لا). Returns the original event character if not mapped in layout.
+     */
+    private fun getCharacterStringFromLayout(keyCode: Int, event: KeyEvent?, isShift: Boolean): String =
+        LayoutMappingRepository.getMapping(keyCode)?.let { LayoutMappingRepository.resolveText(it, isShift) }
+            ?: getCharacterFromLayout(keyCode, event, isShift)?.toString().orEmpty()
+
+    // Before first unlock the composer is off. In a text password the explicit Korean
+    // style would commit bare jamo even though the manually selected keyboard shows
+    // QWERTY. Match that keyboard only for this conflict, never for a user layout.
+    private fun layoutForEditor(requested: String): String {
+        val state = inputContextState
+        if (requested != LayoutFileStore.DUBEOLSIK || !hangulStyle ||
+            state.inputClass != InputType.TYPE_CLASS_TEXT ||
+            state.inputVariation != InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            state.isAppRawMode || !directBootLocked ||
+            SettingsManager.isKeyboardLayoutAutoByLocale(this) ||
+            SettingsManager.getKeyboardLayout(this) != "qwerty" ||
+            LayoutFileStore.getLayoutFile(this, requested).exists() ||
+            LayoutFileStore.getLayoutFile(this, "qwerty").exists()
+        ) return requested
+        return "qwerty"
+    }
+
+    private fun refreshPasswordLayout() {
+        val requested = layoutBeforePasswordOverride ?: activeKeyboardLayoutName
+        if (layoutForEditor(requested) != activeKeyboardLayoutName) {
+            switchToLayout(requested, showToast = false)
+        }
+    }
+
+    private fun switchToLayout(requested: String, showToast: Boolean) {
+        val layoutName = layoutForEditor(requested)
+        layoutBeforePasswordOverride = requested.takeIf { it != layoutName }
+        invalidateRenderedStatusSnapshot()
+        if (!directBootLocked) {
+            candidatesBarController.cancelSoftwareKeyboardTouchState()
+            hangulTaps.reset()
+        }
+        hangul.finish(currentInputConnection)
+        softwareHangulUsed = false
+        if (activeKeyboardLayoutName == LayoutFileStore.DUBEOLSIK || layoutName == LayoutFileStore.DUBEOLSIK) {
+            multiTapController.finalizeCycle()
+            alternateCharacterManager.resetTransientState()
+        }
+        activeKeyboardLayoutName = layoutName
+        installLayout(layoutName)
+        modifierStateController.onLayoutChanged()
+        variationStateController = VariationStateController(
+            VariationRepository.loadVariations(assets, this, activeKeyboardLayoutName)
+        )
+        updateStatusBarText()
+
+        // Update suggestion engine's keyboard layout for proximity-based ranking
+        suggestionController?.updateKeyboardLayout(layoutName)
+    }
+
+    private fun cycleLayoutFromShortcut() {
+        suppressNextLayoutReload = true
+        try {
+            val nextLayout = SettingsManager.cycleKeyboardLayout(this) ?: return
+            // This legacy command explicitly changes the hardware map, never an ordinary pin.
+            if (ordinaryLayout?.choice == null) {
+                ordinaryLayout = ordinaryLayout?.withHardwareCommand(this, nextLayout)
+                switchToLayout(nextLayout, showToast = false)
+            }
+        } finally {
+            suppressNextLayoutReload = false
+        }
+    }
+
+    private fun prefixlessEditor(): InputConnection? {
+        val revision = SettingsManager.snippetRestoreRevision
+        if (revision != snippetRestoreRevision) {
+            prefixlessCache = null
+            snippetTap = null
+            prefixless.clear()
+            snippetRestoreRevision = revision
+        }
+        if (!switchEditorActive || syntheticSnippetInput || dispatchingSoftwareKeyboardKey ||
+            !inputContextState.permitsPrefixlessSnippets() ||
+            directBootLocked || !SettingsManager.getPrefixlessEnabled(this) ||
+            dispatchingClicksAccessibilityKeyEvent || replayingProtectedNumberKey ||
+            TouchTraceHub.editorAllowsTrace || isQuickLauncherTarget() ||
+            navModeController.isNavModeActive() || candidatesBarController.isEmojiPickerSearchInputActive() ||
+            isSpeechRecognitionActive || pendingSpeechRecognition != null || speechConnection != null
+        ) return null
+        val info = currentInputEditorInfo ?: return null
+        if (info.inputType != inputContextState.inputType ||
+            info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0 ||
+            info.privateImeOptions?.split(',')?.any { it.trim() == InputContextState.LITERAL_ENTRY_IME_OPTION } == true
+        ) return null
+        if (prefixlessRules().isEmpty()) return null
+        return currentInputConnection
+    }
+
+    private fun prefixlessRules(): Map<String, PrefixlessSnippets.Rule> {
+        prefixlessCache?.let { return it }
+        val allowed = SettingsManager.prefixlessAllowed(this)
+        val noSpace = SettingsManager.prefixlessNoSpace(this)
+        return SettingsManager.getSnippets(this).filterKeys { it in allowed }
+            .mapValues { (key, text) -> PrefixlessSnippets.Rule(text, addSpace = key !in noSpace) }
+            .also { prefixlessCache = it }
+    }
+
+    private fun commitDirectKey(ic: InputConnection, text: String): Boolean {
+        if (ic !== prefixlessEditor()) {
+            prefixless.clear()
+            return ic.commitText(text, 1)
+        }
+        return prefixless.type(ic, text) { ic.commitText(text, 1) }
+    }
+
+    private fun plainSpaceModifiers() = !logicalSwitchModifierActive && !ctrlLatchFromNavMode &&
+        !ctrlPressed && !ctrlPhysicallyPressed && !shiftPressed && !shiftPhysicallyPressed &&
+        !altPressed && !altPhysicallyPressed && !symPhysicallyPressed && !symTogglePendingOnKeyUp &&
+        symPage == 0 && !dispatchingSoftwareKeyboardKey
+
+    private fun canFinishSnippet(ic: InputConnection?): Boolean =
+        ic != null && ic === prefixlessEditor() && !editorHasActiveSelection &&
+            !alternateCharacterManager.hasUnsettledKey && hangul.canFinishForSnippet(ic)
+
+    private fun snippetBoundary() {
+        AutoSpaceTracker.clear()
+        DeferredPunctuationSpaceTracker.clear()
+        textInputController.resetDoubleSpace()
+        multiTapController.finalizeCycle()
+        AutoCorrector.acceptLastCorrection()
+        AutoCorrector.clearRejectedWords()
+        suggestionController.onSnippetBoundary()
+        markSelectionUpdateSkipAfterCommit()
+        updateStatusBarText()
+    }
+
+    private fun handlePrefixlessSpace(ic: InputConnection, settled: Boolean, down: KeyEvent? = null): Boolean {
+        if (!plainSpaceModifiers() || ic !== prefixlessEditor()) {
+            prefixless.clear()
+            return false
+        }
+        if (hangul.active) hangul.finish(ic)
+        val result = prefixless.space(ic, down, settled && hangul.canFinishForSnippet(ic))
+        if (result == PrefixlessSnippets.Result.MISS) return false
+        // A refused exact match must not fall through to dictionary correction. A failed
+        // composing finish must not let commitText overwrite an unconfirmed composing span.
+        if ((result == PrefixlessSnippets.Result.SPACE_ONLY ||
+                result == PrefixlessSnippets.Result.FORWARD_SPACE) && ic === prefixlessEditor()
+        ) {
+            if (result == PrefixlessSnippets.Result.SPACE_ONLY && hangul.canFinishForSnippet(ic)) {
+                runCatching { ic.commitText(" ", 1) }
+            } else {
+                runCatching { sendDownUpKeyEvents(KeyEvent.KEYCODE_SPACE) }
+            }
+        }
+        snippetBoundary()
+        return true
+    }
+
+    private fun otherInputConnection(): InputConnection? {
+        val editor = currentInputConnection ?: return null
+        // The screen can start composing even when the physical map is Latin. Bind its
+        // edit boundary before rendering so Enter, cursor moves and other UI edits see it.
+        if (!hangulStyle && (!inputContextState.permitsPrefixlessSnippets() ||
+                directBootLocked || !SettingsManager.getPrefixlessEnabled(this))) return editor
+        boundaryConnection?.takeIf { it.editor === editor }?.let { return it }
+        return EditorBoundaryConnection(editor, isCurrent = {
+            it === boundaryConnection && currentInputConnection === editor
+        }) {
+            languageSwitch.interrupt()
+            hangulTaps.interrupt()
+            multiTapController.finalizeCycle()
+            interruptSpeechForEdit()
+            prefixless.clear()
+            hangul.finish(editor)
+        }.also { boundaryConnection = it }
+    }
+
+    private fun reloadHangulTapSettings() {
+        hangulTaps.interrupt()
+        hangulTapInterval = if (!directBootLocked && SettingsManager.getHangulDoubleTapEnabled(this)) {
+            SettingsManager.getHangulDoubleTapIntervalMs(this)
+        } else 0L
+    }
+
+    /** Touch supplies resolved text without a hardware event. Only hardware owns a hold timer. */
+    private fun handleHangulKey(
+        keyCode: Int,
+        event: KeyEvent?,
+        ic: InputConnection,
+        layoutText: String?,
+        autoCorrectEnabled: Boolean,
+        previousTap: Any? = null
+    ): Boolean {
+        var refreshScreen = event == null
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            if (!hangul.backspace(ic)) return false
+            prefixless.markDeleted()
+            AutoSpaceTracker.clear()
+        } else {
+            if (layoutText == null || layoutText.length != 1) {
+                hangul.finish(ic)
+                return false
+            }
+            val shifted = event?.isShiftPressed == true || shiftPhysicallyPressed || shiftLayerLatched ||
+                shiftOneShot || capsLockEnabled
+            val alternate = if (hangulTapInterval > 0 && event != null && !shifted && !shiftPressed &&
+                !altModifierLayerLatched && !dispatchingClicksAccessibilityKeyEvent && !replayingProtectedNumberKey &&
+                !navModeController.isNavModeActive() && usesBundledHardwareHangul
+            ) HangulInputPolicy.doubleTapOutput(keyCode, event, layoutText) else null
+            if (alternate != null && event != null) alternateCharacterManager.reconcileComposingDown(keyCode, event)
+            if (event != null && alternateCharacterManager.hasPendingPress(keyCode)) return true
+            if (!hangul.active) {
+                // Disarm any older timer that could replace text at the new composition's caret.
+                alternateCharacterManager.resetTransientState()
+                multiTapController.finalizeCycle()
+            }
+            val result = if (previousTap != null && alternate != null) {
+                hangul.doubleTap(ic, previousTap, alternate)
+            } else HangulEditorSession.TapResult.NOT_APPLICABLE
+            when (result) {
+                HangulEditorSession.TapResult.EDIT_FAILED -> return true
+                HangulEditorSession.TapResult.APPLIED -> {
+                    hangulTaps.start(keyCode, checkNotNull(event), checkNotNull(previousTap), second = true)
+                }
+                HangulEditorSession.TapResult.NOT_APPLICABLE -> {
+                    val token = if (alternate != null) Any() else null
+                    val handled = if (!hangul.active && ic === prefixlessEditor()) {
+                        prefixless.beginComposition(ic) { hangul.input(ic, layoutText.single(), token) }
+                    } else hangul.input(ic, layoutText.single(), token)
+                    if (!handled) return false
+                    if (token != null && hangul.active) {
+                        hangulTaps.start(keyCode, checkNotNull(event), token, second = false)
+                    }
+                }
+            }
+            // Deleting the new syllable can expose the previous space again.
+            textInputController.resetDoubleSpace()
+            autoCorrectionManager.handleAcceptOrResetOnOtherKeys(keyCode, event, autoCorrectEnabled, layoutText)
+            suggestionController.onComposingInput()
+            // The next tap may read a different layout (e.g. manual QWERTY).
+            if (modifierStateController.consumeShiftOneShot()) {
+                refreshScreen = true
+            }
+            if (event != null) {
+                val replace = hangul.lastInput?.let { token ->
+                    { text: String, commit: () -> Boolean ->
+                        ic === currentInputConnection && hangul.replaceLast(ic, token, text, commit)
+                    }
+                }
+                alternateCharacterManager.scheduleComposingLongPress(
+                    keyCode, ic, layoutText, shifted, replace, physicalTap = event.takeIf { alternate != null }
+                )
+            }
+        }
+        // Repaint a consumed one-shot before the next tap can read the shifted output.
+        if (refreshScreen) updateStatusBarText() else scheduleStatusBarTextUpdate()
+        return true
+    }
+
+    private fun isVietnameseTelexActive(): Boolean {
+        return VietnameseTelexProcessor.isActiveForLayout(activeKeyboardLayoutName)
+    }
+
+    private fun handleVietnameseTelexKey(keyCode: Int, event: KeyEvent?, inputConnection: InputConnection?): Boolean {
+        if (!isVietnameseTelexActive()) return false
+        val ic = inputConnection ?: return false
+        if (event == null || event.repeatCount > 0) return false
+        if (!LayoutMappingRepository.isMapped(keyCode)) return false
+
+        val char = LayoutMappingRepository.getCharacterStringWithModifiers(
+            keyCode = keyCode,
+            isShiftPressed = event.isShiftPressed,
+            capsLockEnabled = capsLockEnabled,
+            shiftOneShot = shiftOneShot
+        )
+        if (char.length != 1) return false
+
+        val rewrite = VietnameseTelexProcessor.rewrite(
+            textBeforeCursor = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty(),
+            keyChar = char[0]
+        ) ?: return false
+
+        ic.finishComposingText()
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(rewrite.replaceCount, 0)
+        ic.commitText(rewrite.replacement, 1)
+        ic.endBatchEdit()
+
+        if (shiftOneShot) {
+            modifierStateController.consumeShiftOneShot()
+        }
+
+        Handler(Looper.getMainLooper()).postDelayed({
+            updateStatusBarText()
+        }, CURSOR_UPDATE_DELAY)
+        return true
+    }
+
+    internal fun onCycleRequested(from: InputMethodSubtype?, to: InputMethodSubtype, toast: Boolean) {
+        languageSwitch.cycleRequested(from, to, toast)
+    }
+
+    internal fun showConfirmedCycleToast(subtype: InputMethodSubtype) {
+        SubtypeCycler.showUnifiedSubtypeToast(this, subtype, assets)
+    }
+
+    /** Debounce only repeated button requests, without cancelling the outstanding confirmation. */
+    private fun cycleLanguage(backwards: Boolean = false) {
+        if (isLanguageSwitchInProgress) {
+            Log.d(TAG, "Language switch already in progress, ignoring request")
+            return
+        }
+
+        languageSwitch.supersede()
+        if (ordinaryLayout == null) hangul.finish(currentInputConnection)
+        isLanguageSwitchInProgress = true
+        try {
+            val cycle = if (backwards) SubtypeCycler::cycleToPreviousSubtype else SubtypeCycler::cycleToNextSubtype
+            val switched = cycle(this, PhysicalKeyboardInputMethodService::class.java, assets,
+                SettingsManager.isToastOnLayoutSwitchEnabled(this))
+
+            // Reset flag; keep a short delay when a switch happened to avoid rapid repeats
+            val delayMs = if (switched) 300L else 0L
+            uiHandler.postDelayed({ isLanguageSwitchInProgress = false }, delayMs)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error cycling language")
+            isLanguageSwitchInProgress = false
+        }
+    }
+    
+    private fun showPowerShortcutToast(message: String) {
+        uiHandler.post {
+            val now = System.currentTimeMillis()
+            val sameText = lastLayoutToastText == message
+            val sinceLast = now - lastLayoutToastTime
+            
+            if (!sameText || sinceLast > 1000) {
+                lastLayoutToastText = message
+                lastLayoutToastTime = now
+                powerShortcutToast?.cancel()
+                powerShortcutToast = android.widget.Toast.makeText(
+                    applicationContext,
+                    message,
+                    android.widget.Toast.LENGTH_SHORT
+                )
+                powerShortcutToast?.show()
+            }
+        }
+    }
+
+
+    private fun handleMultiTapCommit(
+        keyCode: Int,
+        mapping: LayoutMapping,
+        useUppercase: Boolean,
+        inputConnection: InputConnection?,
+        allowLongPress: Boolean
+    ): Boolean {
+        val ic = inputConnection ?: return false
+        editorSession?.suggestion = null
+        val tapResult = multiTapController.handleTap(keyCode, mapping, useUppercase, ic)
+        if (tapResult.verified && allowLongPress) {
+            tapResult.committedText?.let { committedText ->
+                alternateCharacterManager.scheduleLongPressOnly(keyCode, ic, committedText)
+            }
+        }
+        if (tapResult.verified) {
+            if (SettingsManager.isSuggestionDebugLoggingEnabled(this)) {
+                Log.d(TAG, "multiTap commit replaced=${tapResult.replacedInWindow}")
+            }
+            // Prevent onUpdateSelection from re-triggering suggestion recalculation for the same commit.
+            markSelectionUpdateSkipAfterCommit()
+            tapResult.committedText?.let { committedText ->
+                if (tapResult.replacedInWindow) {
+                    // Replace the last character in the tracker to stay in sync with the text field.
+                    suggestionController.currentSuggestions() // touch to keep listener consistent (noop)
+                    suggestionController.onCharacterCommitted("\b$committedText", inputConnection)
+                } else {
+                    suggestionController.onCharacterCommitted(committedText, inputConnection)
+                }
+            }
+        }
+        return tapResult.handled
+    }
+    
+    private var restoredLayoutPending = false
+
+    // Re-resolve the active layout even when only its JSON changed. Never finish a
+    // composing span or a live dictation just to pick up a restored file.
+    private fun applyRestoredLayoutIfIdle() {
+        if (!restoredLayoutPending || directBootLocked || layoutChangeBusy()) return
+        invalidateRenderedStatusSnapshot()
+        loadKeyboardLayout()
+        switchToLayout(activeKeyboardLayoutName, showToast = false)
+        alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+        restoredLayoutPending = false
+    }
+
+    private fun layoutChangeBusy() = hangul.active || isSpeechRecognitionActive ||
+        speechConnection != null || pendingSpeechRecognition != null
+
+    private fun reloadNavModeMappings() {
+        try {
+            ctrlKeyMap.clear()
+            val assets = assets
+            ctrlKeyMap.putAll(KeyMappingLoader.loadCtrlKeyMappings(assets, this))
+            Log.d(TAG, "Nav mode mappings reloaded successfully")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error reloading nav mode mappings")
+        }
+    }
+    
+    /**
+     * Checks if a keycode corresponds to an alphabetic key (A-Z).
+     * Returns true only for alphabetic keys, false for all others (modifiers, volume, etc.).
+     */
+    private fun isAlphabeticKey(keyCode: Int): Boolean {
+        return when (keyCode) {
+            KeyEvent.KEYCODE_A,
+            KeyEvent.KEYCODE_B,
+            KeyEvent.KEYCODE_C,
+            KeyEvent.KEYCODE_D,
+            KeyEvent.KEYCODE_E,
+            KeyEvent.KEYCODE_F,
+            KeyEvent.KEYCODE_G,
+            KeyEvent.KEYCODE_H,
+            KeyEvent.KEYCODE_I,
+            KeyEvent.KEYCODE_J,
+            KeyEvent.KEYCODE_K,
+            KeyEvent.KEYCODE_L,
+            KeyEvent.KEYCODE_M,
+            KeyEvent.KEYCODE_N,
+            KeyEvent.KEYCODE_O,
+            KeyEvent.KEYCODE_P,
+            KeyEvent.KEYCODE_Q,
+            KeyEvent.KEYCODE_R,
+            KeyEvent.KEYCODE_S,
+            KeyEvent.KEYCODE_T,
+            KeyEvent.KEYCODE_U,
+            KeyEvent.KEYCODE_V,
+            KeyEvent.KEYCODE_W,
+            KeyEvent.KEYCODE_X,
+            KeyEvent.KEYCODE_Y,
+            KeyEvent.KEYCODE_Z -> true
+            else -> false
+        }
+    }
+
+    private fun isShortcutKey(keyCode: Int): Boolean =
+        isAlphabeticKey(keyCode) ||
+                keyCode == KeyEvent.KEYCODE_ENTER ||
+                keyCode == KeyEvent.KEYCODE_DEL ||
+                keyCode == KeyEvent.KEYCODE_SPACE
+
+    private fun updateModifierTapLatchSettings() {
+        if (!::modifierStateController.isInitialized) {
+            return
+        }
+        modifierStateController.shiftTapLatches = SettingsManager.getShiftTapLatches(this)
+        modifierStateController.altTapLatches = SettingsManager.getAltTapLatches(this)
+        modifierStateController.ctrlTapLatches = SettingsManager.getCtrlTapLatches(this)
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(DirectBootStorageContext(newBase))
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val lockedAtCreate = DirectBootStorage.runAfterUnlock(this, directBootUnlockListener)
+        refreshDisplayLanguage()
+        if (!lockedAtCreate) languageSwitch.reload()
+        smoothCaretOverlayController = SmoothCaretOverlayController(this)
+        ClicksAccessibilityKeyBridge.register(this)
+        QuickLauncherSession.register(application)
+        QuickLauncherSession.registerListener(quickLauncherSessionListener)
+        lastSystemLocalesSignature = resources.configuration.locales.toLanguageTags()
+        lastImeConfiguration = Configuration(resources.configuration)
+        prefs = getSharedPreferences("plektra_prefs", Context.MODE_PRIVATE)
+        reloadHangulTapSettings()
+        // A keypad opened on a hardware keyboard is field-scoped and must not survive a restart.
+        SettingsManager.endFieldScopedVirtualKeyboard(this)
+        if (lockedAtCreate) directBootSurfaceMode = SettingsManager.resolveEffectiveSoftwareKeyboardMode(this)
+        clearAltOnSpaceEnabled = SettingsManager.getClearAltOnSpace(this)
+        physicalKeyboardProfileOverride = SettingsManager.getPhysicalKeyboardProfileOverride(this)
+
+        // Clear legacy nav mode notification since we now rely on the status icon only.
+        NotificationHelper.cancelNavModeNotification(this)
+
+        modifierStateController = ModifierStateController(DOUBLE_TAP_THRESHOLD) {
+            LayoutMappingRepository.supportsAutoCapitalization
+        }
+        updateModifierTapLatchSettings()
+        navModeController = NavModeController(this, modifierStateController)
+        navModeController.claimPaste = ::claimPaste
+        navModeController.setOnNavModeChangedListener { isActive ->
+            languageSwitch.interrupt()
+            hangulTaps.interrupt()
+            if (isActive) {
+                prefixless.clear()
+                hangul.finish(currentInputConnection)
+            }
+            updateNavModeStatusIcon(isActive)
+        }
+        inputEventRouter = InputEventRouter(this, navModeController, ::allowKeyDiagnostics).apply {
+            onCommitText = { markSelectionUpdateSkipAfterCommit() }
+            commitDirectKey = this@PhysicalKeyboardInputMethodService::commitDirectKey
+        }
+        typingSoundPlayer = TypingSoundPlayer(this).apply { reload() }
+        textInputController = TextInputController(
+            context = this,
+            modifierStateController = modifierStateController,
+            doubleTapThreshold = DOUBLE_TAP_THRESHOLD
+        )
+        autoCorrectionManager = AutoCorrectionManager(this)
+        val suggestionDebugLogging = SettingsManager.isSuggestionDebugLoggingEnabled(this) && DebugCaptureStore.permitsCapture()
+        
+        // Get locale from current IME subtype
+        val initialLocale = getLocaleFromSubtype()
+        
+        suggestionController = SuggestionController(
+            context = this,
+            assets = assets,
+            settingsProvider = { getSuggestionSettings() },
+            isEnabled = { editorSession?.current() == true && !Privacy.restoring && !directBootLocked &&
+                SettingsManager.isExperimentalSuggestionsEnabled(this) && !inputContextState.shouldDisableSuggestions },
+            debugLogging = suggestionDebugLogging,
+            onSuggestionsUpdated = { suggestions -> handleSuggestionsUpdated(suggestions) },
+            currentLocale = initialLocale,
+            keyboardLayoutProvider = { ordinaryLayout?.physical ?: SettingsManager.getKeyboardLayout(this) },
+            activeSuggestionLocalesProvider = { getAdditionalSuggestionLocalesForActiveInputStyle() },
+            isStorageAvailable = { !directBootLocked }
+        )
+        suggestionController.onSuggestionContext = { word ->
+            editorSession?.let { editor ->
+                editor.suggestion = null
+                if (word != null && editor.current() && !hangul.active && editor.allowsInspection()) {
+                    val target = EditorRange.read(editor.connection)
+                    val actual = target?.word()?.text?.replace('’', '\'')?.replace('ʼ', '\'')
+                    if (actual == word.replace('’', '\'').replace('ʼ', '\'')) editor.suggestion = target
+                }
+            }
+        }
+        inputEventRouter.suggestionController = suggestionController
+        rocks.pkb.plektra.inputmethod.aospkeyboard.KeyCorrection.charContext =
+            rocks.pkb.plektra.inputmethod.aospkeyboard.CharContext { prefix -> suggestionController.nextCharWeights(prefix) }
+        Privacy.observe(privacyObserver)
+        
+        // Preload dictionary in background so it's ready when user focuses a field
+        if (!lockedAtCreate) suggestionController.preloadDictionary()
+
+        // Initialize clipboard history manager first (needed by candidatesBarController)
+        clipboardHistoryManager = ClipboardHistoryManager(this)
+        clipboardHistoryManager.editorChanged { false }
+        if (!lockedAtCreate) startClipboardHistory()
+
+        candidatesBarController = CandidatesBarController(this, clipboardHistoryManager, assets, PhysicalKeyboardInputMethodService::class.java)
+        val snippetExpansionSource = SnippetExpansionSource {
+            SettingsManager.getSnippets(this)
+        }
+        emojiShortcodeSource = EmojiShortcodeSource(assets)
+        symbolShortcodeSource = SymbolShortcodeSource(assets)
+        textExpansionController = TextExpansionController(
+            context = this,
+            handler = Handler(Looper.getMainLooper()),
+            inputConnectionProvider = { otherInputConnection() },
+            inputContextProvider = { inputContextState },
+            isSelectionCollapsedProvider = { !editorHasActiveSelection },
+            anchorProvider = { window?.window?.decorView },
+            configsProvider = {
+                listOf(
+                    ExpansionRuntimeConfig(
+                        source = snippetExpansionSource,
+                        triggerKind = ExpansionTriggerKind.PREFIX,
+                        enabled = SettingsManager.getSnippetsEnabled(this),
+                        prefix = SettingsManager.getSnippetsPrefix(this).first(),
+                        presentation = SettingsManager.getSnippetsPresentation(this),
+                        activationPolicy = SettingsManager.getSnippetsActivationPolicy(this)
+                    ),
+                    ExpansionRuntimeConfig(
+                        source = emojiShortcodeSource,
+                        triggerKind = ExpansionTriggerKind.COLON_SHORTCODE,
+                        enabled = SettingsManager.getEmojiShortcodesEnabled(this),
+                        presentation = SettingsManager.getEmojiSymbolsPresentation(this),
+                        activationPolicy = SettingsManager.getEmojiSymbolsActivationPolicy(this),
+                        exactOnClose = SettingsManager.getEmojiSymbolsExactOnClose(this)
+                    ),
+                    ExpansionRuntimeConfig(
+                        source = symbolShortcodeSource,
+                        triggerKind = ExpansionTriggerKind.COLON_SHORTCODE,
+                        enabled = SettingsManager.getSymbolShortcodesEnabled(this),
+                        presentation = SettingsManager.getEmojiSymbolsPresentation(this),
+                        activationPolicy = SettingsManager.getEmojiSymbolsActivationPolicy(this),
+                        exactOnClose = SettingsManager.getEmojiSymbolsExactOnClose(this)
+                    )
+                ).map { config ->
+                    // A hidden bar must not keep invisible candidates that Space/Tab/Enter accept.
+                    if (plektraSurfacesBlocked) config.copy(presentation = ExpansionPresentation.OFF) else config
+                }
+            },
+            showSuggestionBar = { labels, onSelected ->
+                candidatesBarController.showExpansionSuggestions(labels, onSelected)
+                ensureImeSurfaceVisible()
+            },
+            clearSuggestionBar = {
+                candidatesBarController.clearExpansionSuggestions()
+                keyboardVisibilityController.onKeyboardBarConfigurationChanged()
+            },
+            requestSurfaceUpdate = { updateStatusBarText() },
+            onCommitted = {
+                prefixless.clear()
+                markSelectionUpdateSkipAfterCommit()
+                suggestionController.onContextReset()
+                suggestionController.readInitialContext(currentInputConnection)
+                updateStatusBarText()
+            },
+            // A snippet's dates in the language being typed
+            localeProvider = {
+                SnippetPlaceholders.dateLocale(
+                    getSystemService(InputMethodManager::class.java)?.currentInputMethodSubtype?.localeString()
+                )
+            }
+        )
+        prepareEnabledExpansionAssets()
+        candidatesBarController.onAddUserWord = { word ->
+            if (shiftLayerLatched || altModifierLayerLatched) {
+                shiftLayerLatched = false
+                altModifierLayerLatched = false
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                modifierStateBeforeHold = null
+            }
+            variationInteractedDuringHold = true
+            suggestionController.addUserWord(word)
+            suggestionController.clearPendingAddWord()
+            updateStatusBarText()
+        }
+        candidatesBarController.onAddUserWordSubstitutionRequested = { word ->
+            showAddSubstitutionDialog(word)
+        }
+        candidatesBarController.onSuggestionCommitted = {
+            prefixless.clear()
+            if (shiftLayerLatched || altModifierLayerLatched) {
+                shiftLayerLatched = false
+                altModifierLayerLatched = false
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                modifierStateBeforeHold = null
+            }
+            if (shiftOneShot) {
+                modifierStateController.consumeShiftOneShot()
+            }
+            variationInteractedDuringHold = true
+            suggestionController.readInitialContext(currentInputConnection)
+            updateStatusBarText()
+        }
+        candidatesBarController.onHideSuggestion = { suggestion ->
+            suggestionController.dismissSuggestion(suggestion, hardDeleteUserWord = false)
+            updateStatusBarText()
+            NotificationHelper.triggerHapticFeedback(this)
+        }
+        candidatesBarController.onDeleteUserSuggestion = { suggestion ->
+            suggestionController.dismissSuggestion(suggestion, hardDeleteUserWord = true)
+            updateStatusBarText()
+            NotificationHelper.triggerHapticFeedback(this)
+        }
+        candidatesBarController.canDeleteUserSuggestion = { suggestion ->
+            suggestionController.userDictionarySnapshot().any { entry ->
+                entry.word.equals(suggestion, ignoreCase = true)
+            }
+        }
+        candidatesBarController.onLanguageSwitchRequested = {
+            if (shiftLayerLatched || altModifierLayerLatched) {
+                shiftLayerLatched = false
+                altModifierLayerLatched = false
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                modifierStateBeforeHold = null
+            }
+            variationInteractedDuringHold = true
+            val backwards = SettingsManager.isCtrlLanguagePreviousEnabled(this) &&
+                (ctrlPressed || ctrlPhysicallyPressed || ctrlLatchActive || ctrlOneShot)
+            if (backwards) {
+                modifierStateController.clearCtrlState(resetPressedState = true)
+                navModeController.cancelNotification()
+                navModeController.refreshNavModeState()
+                updateStatusBarText()
+            }
+            cycleLanguage(backwards)
+        }
+
+        // Register listener for variation selection (both controllers)
+        val variationListener = object : VariationButtonHandler.OnVariationSelectedListener {
+            override fun onBoundaryTextRequested(
+                variation: String,
+                inputConnection: InputConnection
+            ): Boolean {
+                return handleBoundaryTextBeforeCommit(variation, inputConnection)
+            }
+
+            override fun onVariationSelected(variation: String) {
+                languageSwitch.interrupt()
+                val keepLayerLatchedAfterVariation =
+                    SettingsManager.isStaticVariationBarLayerStickyEnabled(this@PhysicalKeyboardInputMethodService)
+                val hasLatchedLayer = shiftLayerLatched || altModifierLayerLatched
+                if (hasLatchedLayer && !keepLayerLatchedAfterVariation) {
+                    shiftLayerLatched = false
+                    altModifierLayerLatched = false
+                    modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                    modifierStateBeforeHold = null
+                }
+                variationInteractedDuringHold = true
+                // Update variations after one has been selected (refresh view if needed)
+                updateStatusBarText()
+            }
+        }
+        candidatesBarController.onVariationSelectedListener = variationListener
+
+        // Register listener for cursor movement (both controllers)
+        val cursorListener = {
+            prefixless.clear()
+            if (shiftLayerLatched || altModifierLayerLatched) {
+                shiftLayerLatched = false
+                altModifierLayerLatched = false
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                modifierStateBeforeHold = null
+            }
+            variationInteractedDuringHold = true
+            updateStatusBarText()
+        }
+        candidatesBarController.onCursorMovedListener = cursorListener
+
+        // Register listener for speech recognition
+        candidatesBarController.onSpeechRecognitionRequested = {
+            if (shiftLayerLatched || altModifierLayerLatched) {
+                shiftLayerLatched = false
+                altModifierLayerLatched = false
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                modifierStateBeforeHold = null
+            }
+            variationInteractedDuringHold = true
+            startSpeechRecognition()
+        }
+        // Register listener for clipboard page
+        candidatesBarController.onClipboardRequested = clipboard@{
+            prefixless.clear()
+            if (directBootLocked) return@clipboard
+            if (shiftLayerLatched || altModifierLayerLatched) {
+                shiftLayerLatched = false
+                altModifierLayerLatched = false
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                modifierStateBeforeHold = null
+            }
+            variationInteractedDuringHold = true
+            ensureImeSurfaceVisible()
+            // Toggle clipboard as SYM page 3
+            symLayoutController.openClipboardPage()
+            updateStatusBarText()
+        }
+        // Register listener for emoji picker page
+        candidatesBarController.onEmojiPickerRequested = {
+            if (shiftLayerLatched || altModifierLayerLatched) {
+                shiftLayerLatched = false
+                altModifierLayerLatched = false
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                modifierStateBeforeHold = null
+            }
+            variationInteractedDuringHold = true
+            ensureImeSurfaceVisible()
+            // Toggle emoji picker as SYM page 4
+            symLayoutController.openEmojiPickerPage()
+            updateStatusBarText()
+        }
+        candidatesBarController.onEmojiPageRequested = {
+            ensureImeSurfaceVisible()
+            symLayoutController.openEmojiPage()
+            updateStatusBarText()
+        }
+        // Register listener for symbols page
+        candidatesBarController.onSymbolsPageRequested = {
+            ensureImeSurfaceVisible()
+            // Toggle symbols as SYM page 2
+            symLayoutController.openSymbolsPage()
+            updateStatusBarText()
+        }
+        candidatesBarController.onSoftwareKeyboardSymToggleRequested = {
+            languageSwitch.interrupt()
+            hangulTaps.interrupt()
+            ensureImeSurfaceVisible()
+            symLayoutController.toggleSymPage(onScreen = true)
+            updateStatusBarText()
+        }
+        candidatesBarController.onSymCloseRequested = {
+            if (symLayoutController.closeSymPage()) {
+                updateStatusBarText()
+            }
+        }
+        candidatesBarController.onEmojiPickerCommittingText = { text, commit ->
+            prefixless.clear()
+            hangul.finish(currentInputConnection)
+            // A pick while the picker stays open moves the app's caret; that is not the user leaving
+            // the search, so the next keys still type into it. Picks faster than the app reports its
+            // selection follow the previous pick's caret.
+            val caretBefore = pendingEmojiSearchCommitCursors.lastOrNull()
+                ?: minOf(lastEditorSelectionStart, lastEditorSelectionEnd).takeIf { it >= 0 }
+            val expected = if (candidatesBarController.isEmojiPickerSearchInputActive() && caretBefore != null) {
+                (caretBefore + text.length).also(pendingEmojiSearchCommitCursors::add)
+            } else null
+            val committed = commit()
+            if (expected != null && (!committed || !editorCaretIsAt(currentInputConnection, expected))) {
+                // The app rejected the pick or filtered it out, so the caret is not where the pick
+                // would leave it: a later move to that place is the user's.
+                pendingEmojiSearchCommitCursors.lastIndexOf(expected).takeIf { it >= 0 }
+                    ?.let(pendingEmojiSearchCommitCursors::removeAt)
+            }
+        }
+        candidatesBarController.onEmojiPickerSearchPanelToggled = { visible ->
+            pendingEmojiSearchCommitCursors.clear()
+            if (visible) {
+                // A new search compares the app's selection from its first key on, not with the
+                // selection a previous search (closed by Enter or a pick) left behind.
+                emojiSearchExternalSelectionStart = null
+                emojiSearchExternalSelectionEnd = null
+            }
+            // The picker's search panel state is not part of the rendered snapshot; force a
+            // re-render so the picker moves to its popup surface while searching.
+            lastRenderedStatusSnapshot = null
+            updateStatusBarText()
+        }
+        candidatesBarController.onUndoRequested = {
+            variationInteractedDuringHold = true
+            sendCtrlShortcut(KeyEvent.KEYCODE_Z)
+        }
+        candidatesBarController.onRedoRequested = {
+            variationInteractedDuringHold = true
+            sendCtrlShortcut(KeyEvent.KEYCODE_Y)
+        }
+        candidatesBarController.onSoftwareKeyboardKeyPressed = { keyCode ->
+            languageSwitch.interrupt()
+            hangulTaps.interrupt()
+            typingSoundPlayer.play(keyCode)
+        }
+        candidatesBarController.onSoftwareKeyboardModifierKeyDown = { keyCode ->
+            languageSwitch.interrupt()
+            hangulTaps.interrupt()
+            handleSoftwareKeyboardModifierKeyDown(keyCode)
+        }
+        candidatesBarController.onSoftwareKeyboardModifierKeyUp = { keyCode ->
+            handleSoftwareKeyboardModifierKeyUp(keyCode)
+        }
+        candidatesBarController.beforeSoftwareKey = { languageSwitch.beforeSoftwareKey() }
+        candidatesBarController.onSoftwareKeyboardKeyStroke = { key, text, connection, layout ->
+            snippetTap = null
+            prefixless.interruptPress()
+            val handled = handleSoftwareKeyboardKeyStroke(key, text, connection, layout)
+            // onText alone (symbols, paste, synthetic calls) is never proof of a tap.
+            if (!handled && connection != null && key != KeyEvent.KEYCODE_DEL && key != KeyEvent.KEYCODE_ENTER &&
+                prefixlessEditor() != null && !isModifiedOrDetachedTouch(connection)
+            ) snippetTap = SnippetTap(key, text, connection)
+            handled
+        }
+        candidatesBarController.onSoftwareKeyboardShiftTapped = shiftTap@{
+            languageSwitch.interrupt()
+            hangulTaps.interrupt()
+            // A synthetic key-up must never release a real, still-held Shift.
+            if (shiftPhysicallyPressed) return@shiftTap
+            lastShiftTapUpTime = 0L
+            if (shiftLayerLatched) {
+                releaseLatchedShift()
+                return@shiftTap
+            }
+            // A Latin hardware layout may have armed an automatic layer that the uncased
+            // screen never displayed. A manual tap starts from the visible state.
+            if (candidatesBarController.showingDubeolsikLetters &&
+                (modifierStateController.shiftOneShotAutomatic || modifierStateController.capsLockAutomatic)
+            ) {
+                modifierStateController.clearShiftState()
+            }
+            val wasShiftOneShot = modifierStateController.shiftOneShot
+            val downResult = modifierStateController.handleShiftKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT)
+            if (wasShiftOneShot && !modifierStateController.shiftOneShot) {
+                suppressAutoCapRenderingAtCursorIfNeeded()
+            }
+            val upResult = modifierStateController.handleShiftKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT)
+            if (
+                downResult.shouldUpdateStatusBar ||
+                downResult.shouldRefreshStatusBar ||
+                upResult.shouldUpdateStatusBar ||
+                upResult.shouldRefreshStatusBar
+            ) {
+                updateStatusBarText()
+            }
+        }
+        candidatesBarController.onSoftwareKeyboardNonShiftInteraction = ::registerSoftwareNonShiftInteraction
+        candidatesBarController.onSoftwareKeyboardTextInput = { text, inputConnection, snapshot ->
+            handleSoftwareKeyboardTextInput(text, inputConnection ?: currentInputConnection, snapshot)
+        }
+        candidatesBarController.onSymTextCommitted = {
+            modifierStateController.consumeShiftOneShot()
+            updateStatusBarText()
+        }
+        candidatesBarController.onSoftwareKeyboardBoundaryTextInput = { text, inputConnection ->
+            handleBoundaryTextBeforeCommit(text, inputConnection)
+        }
+        candidatesBarController.onMinimalUiToggleRequested = {
+            keyboardVisibilityController.toggleSlimMode()
+        }
+        candidatesBarController.onSoftwareKeyboardModeToggleRequested = {
+            toggleSoftwareKeyboardModeFromStatusBar()
+        }
+        candidatesBarController.onKeypadRequested = {
+            openKeypadForCurrentField()
+        }
+        candidatesBarController.onSoftwareKeyboardPageChoice = { id ->
+            // Chosen on touch release; overlay pages replace the touched view, so leave dispatch first.
+            uiHandler.post { applySoftwareKeyboardPageChoice(id) }
+        }
+        clipboardHistoryManager.addHistoryChangeListener {
+            candidatesBarController.updateClipboardCount(clipboardHistoryManager.getHistorySize())
+        }
+        clipboardHistoryManager.addAccessStateListener { accessible ->
+            if (!accessible) {
+                TouchTraceHub.editorAllowsTrace = false
+                Privacy.changed()
+            }
+            uiHandler.post {
+                candidatesBarController.updateClipboardCount(clipboardHistoryManager.getHistorySize())
+            }
+        }
+        alternateCharacterManager = AlternateCharacterManager(
+            assets = assets,
+            prefs = prefs,
+            context = this,
+            activeLayoutNameProvider = { activeKeyboardLayoutName }
+        )
+        alternateCharacterManager.reloadSymMappings() // Load custom mappings for page 1 if present
+        alternateCharacterManager.reloadSymMappings2() // Load custom mappings for page 2 if present
+        alternateCharacterManager.onBoundaryTextRequested = { text, inputConnection ->
+            handleBoundaryTextBeforeCommit(text, inputConnection)
+        }
+        alternateCharacterManager.commitDirectKey = ::commitDirectKey
+        alternateCharacterManager.onLongPressApplied = { keyCode ->
+            prefixless.clear()
+            hangulTaps.interrupt()
+            multiTapController.endCycleFor(keyCode)
+        }
+        // Register callback to be notified when an Alt character is inserted after long press.
+        // Variations are updated automatically by updateStatusBarText().
+        alternateCharacterManager.onAltCharInserted = { char ->
+            DeferredPunctuationSpaceTracker.onTextCommitted(this, char.toString())
+            updateStatusBarText()
+            val ic = currentInputConnection
+            // Apostrophe is never a boundary: use centralized punctuation set.
+            val punctuationSet = rocks.pkb.plektra.core.Punctuation.BOUNDARY
+            val normalizedChar = rocks.pkb.plektra.core.Punctuation.normalizeApostrophe(char)
+            if (normalizedChar == '\'') {
+                inputEventRouter.handleInWordApostrophe(ic, pendingApostrophe = false)
+            } else if (normalizedChar.isLetter()) {
+                // Variations-mode long-press replaces a letter: keep suggestion context in sync.
+                markSelectionUpdateSkipAfterCommit()
+                suggestionController.onCharacterCommitted(normalizedChar.toString(), ic)
+            } else if (normalizedChar !in punctuationSet) {
+                // Non-boundary Alt long-press (e.g., numbers/symbols) resets current word tracking
+                suggestionController.onContextReset()
+            }
+        }
+        // Track normal characters committed via Alt short press (no long press triggered)
+        alternateCharacterManager.onNormalCharCommitted = { text ->
+            if (::suggestionController.isInitialized) {
+                // Avoid double-tracking plain letters already handled by the main pipeline.
+                val ch = text.firstOrNull()
+                val shouldTrack = ch == null || !ch.isLetter()
+                if (shouldTrack) {
+                    // Avoid double suggestion dispatch: skip the immediate selection update after commit.
+                    markSelectionUpdateSkipAfterCommit()
+                    suggestionController.onCharacterCommitted(text, currentInputConnection)
+                }
+            }
+        }
+        symLayoutController = SymLayoutController(this, prefs, alternateCharacterManager) {
+            !plektraSurfacesBlocked
+        }
+        // The emoji pages read the emoji categories synchronously: load them ahead.
+        expansionAssetScope.launch {
+            runCatching { rocks.pkb.plektra.data.emoji.EmojiRepository.getEmojiCategories(this@PhysicalKeyboardInputMethodService) }
+        }
+        symLayoutController.onPagedSearchRequested = {
+            // A blocked bar opens no picker: no search may wait for its next opening.
+            if (symLayoutController.openEmojiPickerPage()) {
+                candidatesBarController.requestEmojiPickerSearch()
+                updateStatusBarText()
+            }
+        }
+        symLayoutController.onKeyCustomizationRequested = { page, keyCode ->
+            candidatesBarController.openSymKeyCustomization(page, keyCode)
+        }
+        candidatesBarController.onSymPageKeyTapped = { keyCode ->
+            hangul.finish(currentInputConnection)
+            symLayoutController.handlePagedTouchTap(
+                keyCode,
+                currentInputConnection,
+                updateStatusBar = { updateStatusBarText() },
+                onSymbolCommitted = { modifierStateController.consumeShiftOneShot() }
+            )
+        }
+        candidatesBarController.onSymPageKeyLongPressed = { keyCode ->
+            symLayoutController.handlePagedTouchLongPress(keyCode).also { handled ->
+                if (handled) updateStatusBarText()
+            }
+        }
+        keyboardVisibilityController = KeyboardVisibilityController(
+            context = this,
+            candidatesBarController = candidatesBarController,
+            symLayoutController = symLayoutController,
+            isInputViewActive = { isInputViewActive },
+            hasActiveTextField = { inputContextState.isEditable },
+            allowsPersistentSurface = {
+                SettingsManager.getShowKeyboardBarOnLauncher(this) ||
+                    !LauncherEditorPolicy.isNiagaraHomeEditor(currentInputEditorInfo)
+            },
+            isSurfaceBlocked = { plektraSurfacesBlocked },
+            isNavModeLatched = { ctrlLatchFromNavMode },
+            currentInputConnection = { currentInputConnection },
+            isInputViewShown = { isInputViewShown },
+            renderedSurface = {
+                when {
+                    candidatesBarController.isInputViewActuallyRendered() ->
+                        KeyboardVisibilityController.RenderedSurface.FULL_INPUT_VIEW
+                    candidatesBarController.isCandidatesViewActuallyRendered() ->
+                        KeyboardVisibilityController.RenderedSurface.CANDIDATES_VIEW
+                    else -> KeyboardVisibilityController.RenderedSurface.HIDDEN
+                }
+            },
+            setRequestedInputViewShown = { shown -> requestedInputViewShown = shown },
+            attachInputView = { view -> setInputView(view) },
+            attachCandidatesView = { view -> setCandidatesView(view) },
+            setCandidatesSurfaceActive = candidatesBarController::setCandidatesSurfaceActive,
+            setCandidatesViewShown = { shown -> setCandidatesViewShown(shown) },
+            synchronizeCandidatesContainerVisibility = ::synchronizeCandidatesContainerVisibility,
+            postToUi = { action -> uiHandler.post(action) },
+            postToUiDelayed = { delayMs, action -> uiHandler.postDelayed(action, delayMs) },
+            showInputWindow = { showInput -> showWindow(showInput) },
+            hideInputWindow = { hideWindow() },
+            requestHideInputView = { requestHideSelf(0) },
+            requestShowInputView = { requestOwnShow() },
+            trace = ::traceImeVisibility,
+            refreshStatusBar = {
+                invalidateRenderedStatusSnapshot()
+                refreshStatusBar()
+            }
+        )
+        inputManager = getSystemService(InputManager::class.java)
+        InputDevice.getDeviceIds().forEach { deviceId ->
+            InputDevice.getDevice(deviceId)
+                ?.takeIf(DeviceSpecific::isClicksPowerKeyboard)
+                ?.let { connectedClicksInputDeviceIds += deviceId }
+        }
+        lastObservedAutoSoftwareKeyboardMode = SoftwareKeyboardAutoDetector.resolve(this)
+        inputManager?.registerInputDeviceListener(inputDeviceListener, uiHandler)
+        launcherShortcutController = LauncherShortcutController(this)
+        // Configura callbacks per gestire nav mode durante power shortcuts
+        launcherShortcutController.setNavModeCallbacks(
+            exitNavMode = { navModeController.exitNavMode() },
+            enterNavMode = {
+                if (QuickLauncherSession.isForeground()) {
+                    navModeSuspendedForQuickLauncher = true
+                } else {
+                    navModeController.enterNavMode()
+                }
+            }
+        )
+
+        // Initialize keyboard layout
+        loadKeyboardLayout()
+        
+        // Initialize nav mode mappings file if needed
+        rocks.pkb.plektra.SettingsManager.initializeNavModeMappingsFile(this)
+        ctrlKeyMap.putAll(KeyMappingLoader.loadCtrlKeyMappings(assets, this))
+        variationStateController = VariationStateController(
+            VariationRepository.loadVariations(assets, this, activeKeyboardLayoutName)
+        )
+        keyboardVisibilityController.syncStatusBarPresentationModeFromSettings()
+        
+        if (!lockedAtCreate) {
+            // Load auto-correction rules
+            AutoCorrector.loadCorrections(assets, this)
+            // Register additional subtypes (custom input styles); the system keeps them before unlock.
+            registerAdditionalSubtypes()
+        }
+        
+        // Trackpad gestures detector (instantiated early to avoid late-init issues in listener)
+        Log.d(TRACKPAD_DEBUG_TAG, "onCreate: Building initial trackpad gesture detector...")
+        trackpadGestureDetector = buildTrackpadGestureDetector()
+        Log.d(TRACKPAD_DEBUG_TAG, "onCreate: Initial detector built")
+
+        // Register listener for SharedPreferences changes
+        prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPrefs, key ->
+            if (key == null || key == "speech_provider" || key.startsWith("speech_protocol_") ||
+                key.startsWith("speech_model_")) {
+                if (voiceScope?.let { !SpeechConsent.confirmed(this, it) } == true) cancelSpeechRecognition()
+            }
+            // Launcher-only changes must not cancel a pending physical language-switch press.
+            if (key == SettingsManager.KEY_APP_ICON_VARIANT) return@OnSharedPreferenceChangeListener
+            if (key == null || key == SettingsManager.KEY_APP_LANGUAGE_TAG) {
+                // This preference is unrelated to the Fn press currently in flight.
+                refreshDisplayLanguage()
+                if (key != null) return@OnSharedPreferenceChangeListener
+            }
+            if (key == null || key.startsWith("snippets_")) {
+                prefixlessCache = null
+                snippetTap = null
+                prefixless.clear()
+                textExpansionController.clear()
+            }
+            if (key == null || key == SettingsManager.KEY_LANGUAGE_SWITCH_ENABLED ||
+                key == SettingsManager.KEY_LANGUAGE_SWITCH_PAIR || key == SettingsManager.KEY_LANGUAGE_SWITCH_REGISTRATION
+            ) languageSwitch.reload() else languageSwitch.interrupt()
+            if (key == null || key == SettingsManager.KEY_HANGUL_DOUBLE_TAP ||
+                key == SettingsManager.KEY_HANGUL_DOUBLE_TAP_INTERVAL
+            ) reloadHangulTapSettings()
+            if (key == "long_press_threshold" || key == "long_press_modifier" ||
+                key?.startsWith("bounce_keys_") == true
+            ) hangulTaps.interrupt()
+            if (key == "sym_mappings_custom") {
+                Log.d(TAG, "SYM mappings page 1 changed, reloading...")
+                // Reload SYM mappings for page 1
+                alternateCharacterManager.reloadSymMappings()
+                alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+                // Update status bar to reflect new mappings
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (key == "sym_mappings_page2_custom") {
+                Log.d(TAG, "SYM mappings page 2 changed, reloading...")
+                // Reload SYM mappings for page 2
+                alternateCharacterManager.reloadSymMappings2()
+                alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+                // Update status bar to reflect new mappings
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (key == "sym_pages_config") {
+                Log.d(TAG, "SYM pages configuration changed, refreshing status bar...")
+                alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (
+                key == SettingsManager.KEY_ALT_MODIFIER_BINDING ||
+                key == SettingsManager.LEGACY_KEY_ALT_CHARACTER_LAYER_BINDING
+            ) {
+                SettingsManager.getAltModifierBinding(this)
+                Log.d(TAG, "Alt modifier binding changed, reloading mappings...")
+                alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+                Handler(Looper.getMainLooper()).post { updateStatusBarText() }
+            } else if (key == "clear_alt_on_space") {
+                clearAltOnSpaceEnabled = SettingsManager.getClearAltOnSpace(this)
+            } else if (key == SettingsManager.KEY_EXPERIMENTAL_SMOOTH_CARET) {
+                refreshSmoothCaretExperiment()
+            } else if (key == "emoji_shortcodes_enabled" || key == "symbol_shortcodes_enabled") {
+                prepareEnabledExpansionAssets()
+            } else if (key == "shift_tap_latches" || key == "alt_tap_latches" || key == "ctrl_tap_latches") {
+                updateModifierTapLatchSettings()
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (key == SettingsManager.KEY_HIDE_IME_CAPTION_BAR) {
+                applyImeCaptionBarVisibility()
+                if (::candidatesBarController.isInitialized) {
+                    candidatesBarController.refreshWindowInsets()
+                }
+            } else if (key == SettingsManager.KEY_IME_SWITCHER_IN_BAR) {
+                invalidateRenderedStatusSnapshot()
+                updateStatusBarText()
+            } else if (key == "physical_keyboard_profile_override") {
+                Log.d(TAG, "Physical keyboard profile override changed, reloading Device SYM and Alt modifier mappings...")
+                physicalKeyboardProfileOverride = SettingsManager.getPhysicalKeyboardProfileOverride(this)
+                alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (key == "physical_keyboard_currency_symbol") {
+                Log.d(TAG, "Physical keyboard currency symbol changed, reloading Device SYM and Alt modifier mappings...")
+                alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+            } else if (key != null && (key.startsWith("auto_correct_custom_") || key == "auto_correct_enabled_languages")) {
+                Log.d(TAG, "Auto-correction rules changed, reloading...")
+                // Reload auto-corrections (including new custom languages)
+                AutoCorrector.loadCorrections(assets, this)
+            } else if (key == "variations_updated") {
+                Log.d(TAG, "Variations file changed, reloading...")
+                // Reload variations from file
+                variationStateController = VariationStateController(
+                    VariationRepository.loadVariations(assets, this, activeKeyboardLayoutName)
+                )
+                candidatesBarController.invalidateStaticVariations()
+                // Update status bar to reflect new variations
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (key == "nav_mode_mappings_updated") {
+                Log.d(TAG, "Nav mode mappings changed, reloading...")
+                // Reload nav mode key mappings
+                reloadNavModeMappings()
+            } else if (key == OrdinaryChoice.KEY || key == null) {
+                if (ordinaryEditor()) {
+                    val name = resolveEditorLayout(ordinaryLayout?.subtype)
+                    switchToLayout(name, showToast = false)
+                }
+            } else if (key == "keyboard_layout") {
+                if (suppressNextLayoutReload) {
+                    Log.d(TAG, "Keyboard layout change observed, reload suppressed")
+                    suppressNextLayoutReload = false
+                } else {
+                    Log.d(TAG, "Keyboard layout changed, reloading...")
+                    // A direct legacy layout command is distinct from changing language.
+                    val current = ordinaryLayout
+                    if (current == null) {
+                        switchToLayout(SettingsManager.getKeyboardLayout(this), showToast = false)
+                    } else if (current.choice == null || current.unavailable || current.subtype == null) {
+                        val resolved = resolveEditorLayout(current.subtype)
+                        switchToLayout(resolved, showToast = false)
+                    }
+                }
+            } else if (key == "keyboard_layout_auto_by_locale" || key == SettingsManager.KEY_KEYBOARD_LAYOUT_AUTO_MAPPING_UPDATED) {
+                Log.d(TAG, "Keyboard layout auto mode/mapping changed, resolving active layout...")
+                val current = ordinaryLayout
+                if (current == null) loadKeyboardLayout()
+                switchToLayout(if (current != null) resolveEditorLayout(current.subtype) else activeKeyboardLayoutName,
+                    showToast = false)
+            } else if (key == AdditionalSubtypeUtils.PREF_CUSTOM_INPUT_STYLES || key == "hidden_system_input_styles") {
+                Log.d(TAG, "Custom input styles changed, re-registering subtypes...")
+                registerAdditionalSubtypes()
+            } else if (key == "trackpad_gestures_enabled") {
+                resetTrackpadSession()
+                val newValue = SettingsManager.getTrackpadGesturesEnabled(this)
+                Log.d(TRACKPAD_DEBUG_TAG, "SharedPrefs listener: trackpad_gestures_enabled changed to $newValue")
+                Log.d(TAG, "Trackpad gestures setting changed, restarting detection...")
+                if (::trackpadGestureDetector.isInitialized) {
+                    Log.d(TRACKPAD_DEBUG_TAG, "Detector initialized, stopping old detector...")
+                    trackpadGestureDetector.stop()
+                    Log.d(TRACKPAD_DEBUG_TAG, "Building new detector...")
+                    trackpadGestureDetector = buildTrackpadGestureDetector()
+                    if (shouldStartShizukuTrackpadDetector()) {
+                        Log.d(TRACKPAD_DEBUG_TAG, "Starting new Shizuku detector...")
+                        trackpadGestureDetector.start()
+                    } else {
+                        Log.d(TRACKPAD_DEBUG_TAG, "Detector start skipped after gestures change")
+                    }
+                    Log.d(TRACKPAD_DEBUG_TAG, "Detector restart complete for gestures_enabled change")
+                } else {
+                    Log.d(TRACKPAD_DEBUG_TAG, "Detector NOT initialized yet, skipping restart")
+                }
+            } else if (
+                key == "trackpad_swipe_threshold" ||
+                key == "trackpad_suggestion_swipe_threshold" ||
+                key == "trackpad_delete_swipe_threshold"
+            ) {
+                val suggestionValue = SettingsManager.getTrackpadSuggestionSwipeThreshold(this)
+                val deleteValue = SettingsManager.getTrackpadDeleteSwipeThreshold(this)
+                Log.d(
+                    TRACKPAD_DEBUG_TAG,
+                    "SharedPrefs listener: trackpad thresholds changed: suggestion=$suggestionValue, delete=$deleteValue"
+                )
+                Log.d(TAG, "Trackpad swipe threshold changed, restarting detection...")
+                if (::trackpadGestureDetector.isInitialized) {
+                    Log.d(TRACKPAD_DEBUG_TAG, "Detector initialized, stopping old detector...")
+                    trackpadGestureDetector.stop()
+                    Log.d(TRACKPAD_DEBUG_TAG, "Building new detector...")
+                    trackpadGestureDetector = buildTrackpadGestureDetector()
+                    if (shouldStartShizukuTrackpadDetector()) {
+                        Log.d(TRACKPAD_DEBUG_TAG, "Starting new Shizuku detector...")
+                        trackpadGestureDetector.start()
+                    } else {
+                        Log.d(TRACKPAD_DEBUG_TAG, "Detector start skipped after swipe threshold change")
+                    }
+                    Log.d(TRACKPAD_DEBUG_TAG, "Detector restart complete for swipe_threshold change")
+                } else {
+                    Log.d(TRACKPAD_DEBUG_TAG, "Detector NOT initialized yet, skipping restart")
+                }
+            } else if (key == "trackpad_provider" || key == "trackpad_shizuku_device") {
+                resetTrackpadSession()
+                val newValue = SettingsManager.getTrackpadProvider(this)
+                val shizukuDevice = SettingsManager.getTrackpadShizukuDevice(this)
+                Log.d(
+                    TRACKPAD_DEBUG_TAG,
+                    "SharedPrefs listener: trackpad input changed: provider=$newValue, shizukuDevice=$shizukuDevice"
+                )
+                if (::trackpadGestureDetector.isInitialized) {
+                    trackpadGestureDetector.stop()
+                    trackpadGestureDetector = buildTrackpadGestureDetector()
+                    if (shouldStartShizukuTrackpadDetector()) {
+                        Log.d(TRACKPAD_DEBUG_TAG, "Starting Shizuku detector for provider change")
+                        trackpadGestureDetector.start()
+                    }
+                }
+                attachTrackpadDecorViewMotionHook("provider_changed")
+            } else if (key == "slim_mode_override") {
+                keyboardVisibilityController.syncStatusBarPresentationModeFromSettings()
+            } else if (key == SettingsManager.KEY_TITAN2_ELITE_ROUNDED_CORNER_INSETS ||
+                key == SettingsManager.KEY_TITAN2_ELITE_FILL_BOTTOM_CORNERS ||
+                key == rocks.pkb.plektra.T2eCornerCalibration.KEY ||
+                key == SettingsManager.KEY_TITAN2_ELITE_TOP_CORNER_MULTIPLIER ||
+                key == SettingsManager.KEY_TITAN2_ELITE_MAX_ICON_SHRINK) {
+                if (::candidatesBarController.isInitialized) {
+                    candidatesBarController.refreshWindowInsets()
+                }
+            } else if (
+                key == "experimental_candidates_view_enabled" ||
+                key == "software_keyboard_mode" ||
+                key == SettingsManager.KEY_SOFTWARE_KEYBOARD_MODE_RUNTIME_OVERRIDE
+            ) {
+                invalidateRenderedStatusSnapshot()
+                val effectiveMode = SettingsManager.resolveEffectiveSoftwareKeyboardMode(this)
+                if (directBootSurfaceMode != null) directBootSurfaceMode = effectiveMode
+                scheduleKeyboardSurfaceTransition(
+                    mode = effectiveMode
+                )
+                // The automatic caption bar choice follows the software keyboard mode.
+                applyImeCaptionBarVisibility()
+            } else if (key == SettingsManager.KEY_SOFTWARE_KEYBOARD_KEY_HINTS_ENABLED) {
+                Handler(Looper.getMainLooper()).post {
+                    invalidateRenderedStatusSnapshot()
+                    updateStatusBarText()
+                }
+            } else if (
+                key == "software_ctrl_shortcut_display" ||
+                key == "software_keyboard_layout_style" ||
+                key == "software_keyboard_number_row_enabled" ||
+                key == "software_keyboard_left_modifier_key" ||
+                key == "software_keyboard_right_modifier_key"
+            ) {
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (key == "software_keyboard_nearest_key_touch_enabled") {
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (SettingsManager.isKeyboardThemePreferenceKey(key)) {
+                Handler(Looper.getMainLooper()).post {
+                    updateStatusBarText()
+                }
+            } else if (
+                key == SettingsManager.KEY_KEYBOARD_BAR_HIDDEN_APPS || key == SettingsManager.KEY_HARDWARE_ONLY_MODE
+            ) {
+                Handler(Looper.getMainLooper()).post {
+                    refreshPlektraSurfaceBlock()
+                    invalidateRenderedStatusSnapshot()
+                    updateStatusBarText()
+                    keyboardVisibilityController.onKeyboardBarConfigurationChanged()
+                }
+            } else if (
+                key == null ||
+                key == SettingsManager.KEY_SUGGESTIONS_AUTO_LEARN_THRESHOLD ||
+                key == SettingsManager.KEY_SUGGESTIONS_PERSONALIZATION_ENABLED ||
+                key == SettingsManager.KEY_SUGGESTION_STARTER_WORDS_ENABLED ||
+                key == SettingsManager.KEY_SUGGESTIONS_ADD_WORD_BUTTON_ENABLED
+            ) {
+                val applySuggestionSettingsChange = {
+                    if (::suggestionController.isInitialized) {
+                        suggestionController.onSettingsChanged(currentInputConnection)
+                    }
+                    invalidateRenderedStatusSnapshot()
+                    updateStatusBarText()
+                    keyboardVisibilityController.onKeyboardBarConfigurationChanged()
+                }
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    applySuggestionSettingsChange()
+                } else {
+                    if (::suggestionController.isInitialized && !getSuggestionSettings().personalizationEnabled) {
+                        suggestionController.invalidatePersonalizedSuggestionsImmediately()
+                    }
+                    Handler(Looper.getMainLooper()).post(applySuggestionSettingsChange)
+                }
+            } else if (SettingsManager.isModifierIndicatorPreferenceKey(key) ||
+                key == "suggestions_enabled" || key == "suggestions_bold" || key == "status_bar_variations_visible" ||
+                key?.startsWith("slim_status_bar_slots_") == true ||
+                key?.startsWith("keyboard_bar_") == true) {
+                Handler(Looper.getMainLooper()).post {
+                    invalidateRenderedStatusSnapshot()
+                    updateStatusBarText()
+                    keyboardVisibilityController.onKeyboardBarConfigurationChanged()
+                }
+            } else if (
+                key == SettingsManager.KEY_TYPING_SOUND_MODE ||
+                key == SettingsManager.KEY_TYPING_SOUND_OUTPUT_MODE ||
+                key == SettingsManager.KEY_TYPING_SOUND_CUSTOM_FILE_NAME ||
+                key == SettingsManager.KEY_TYPING_SOUND_UPDATED_AT
+            ) {
+                typingSoundPlayer.reload()
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        Log.d(TRACKPAD_DEBUG_TAG, "onCreate: SharedPreferences listener registered")
+        rocks.pkb.plektra.ThemeTextureStore.addAvailabilityListener(themeImageAvailabilityListener)
+        
+        // Register broadcast receiver for permission request result
+        permissionResultReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    PermissionRequestActivity.ACTION_PERMISSION_GRANTED -> {
+                        Log.d(TAG, "Microphone permission granted")
+                        val pending = pendingSpeechRecognition
+                        pendingSpeechRecognition = null
+                        if (pending != null && pending === currentInputConnection && canUseVoice() &&
+                            ContextCompat.checkSelfPermission(this@PhysicalKeyboardInputMethodService,
+                                android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                            voiceRevision == Privacy.generation && voiceScope?.let { SpeechConsent.confirmed(this@PhysicalKeyboardInputMethodService, it) } == true) {
+                            // Retry speech recognition now that permission is granted
+                            startSpeechRecognition()
+                        }
+                    }
+                    PermissionRequestActivity.ACTION_PERMISSION_DENIED -> {
+                        Log.w(TAG, "RECORD_AUDIO permission denied by user")
+                        cancelSpeechRecognition()
+                    }
+                }
+            }
+        }
+        
+        val permissionFilter = IntentFilter().apply {
+            addAction(PermissionRequestActivity.ACTION_PERMISSION_GRANTED)
+            addAction(PermissionRequestActivity.ACTION_PERMISSION_DENIED)
+        }
+        
+        ContextCompat.registerReceiver(this, permissionResultReceiver, permissionFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        
+        Log.d(TAG, "Broadcast receiver registered for permission request results")
+        
+        // Register broadcast receiver for user dictionary updates
+        userDictionaryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == rocks.pkb.plektra.dictionaries.DictionaryRepositoryManager.ACTION_DICTIONARIES_CHANGED) {
+                    if (::suggestionController.isInitialized) suggestionController.reloadDictionaries()
+                    invalidateRenderedStatusSnapshot()
+                    updateStatusBarText()
+                } else if (intent?.action == AppBroadcastActions.KEYBOARD_FILES_RESTORED) {
+                    if (directBootLocked) return
+                    if (intent.getBooleanExtra("nav", false)) reloadNavModeMappings()
+                    if (intent.getBooleanExtra("variations", false)) {
+                        variationStateController = VariationStateController(
+                            VariationRepository.loadVariations(assets, this@PhysicalKeyboardInputMethodService, activeKeyboardLayoutName)
+                        )
+                        candidatesBarController.invalidateStaticVariations()
+                    }
+                    if (intent.getBooleanExtra("layouts", false)) {
+                        restoredLayoutPending = true
+                        applyRestoredLayoutIfIdle()
+                    }
+                    invalidateRenderedStatusSnapshot()
+                    updateStatusBarText()
+                } else if (intent?.action == AppBroadcastActions.USER_DICTIONARY_UPDATED) {
+                    Log.d(TAG, "User dictionary updated, refreshing...")
+                    if (::suggestionController.isInitialized) {
+                        if (intent.getBooleanExtra("restored", false)) suggestionController.reloadDictionaries()
+                        else suggestionController.refreshUserDictionary()
+                    }
+                }
+            }
+        }
+        
+        val userDictFilter = IntentFilter(AppBroadcastActions.USER_DICTIONARY_UPDATED).apply {
+            addAction(AppBroadcastActions.KEYBOARD_FILES_RESTORED)
+            addAction(rocks.pkb.plektra.dictionaries.DictionaryRepositoryManager.ACTION_DICTIONARIES_CHANGED)
+        }
+        ContextCompat.registerReceiver(this, userDictionaryReceiver, userDictFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        
+        Log.d(TAG, "Broadcast receiver registered for user dictionary updates")
+        
+        // Register broadcast receiver for additional IME subtypes updates
+        additionalSubtypesReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == AppBroadcastActions.ADDITIONAL_SUBTYPES_UPDATED) {
+                    Log.d(TAG, "Additional subtypes updated, refreshing...")
+                    updateAdditionalSubtypes()
+                }
+            }
+        }
+        
+        val subtypesFilter = IntentFilter(AppBroadcastActions.ADDITIONAL_SUBTYPES_UPDATED)
+        ContextCompat.registerReceiver(this, additionalSubtypesReceiver, subtypesFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        
+        Log.d(TAG, "Broadcast receiver registered for additional subtypes updates")
+
+        // Start trackpad gesture detection
+        if (!lockedAtCreate && shouldStartShizukuTrackpadDetector()) {
+            Log.d(TRACKPAD_DEBUG_TAG, "onCreate: Calling initial Shizuku trackpadGestureDetector.start()...")
+            trackpadGestureDetector.start()
+            Log.d(TRACKPAD_DEBUG_TAG, "onCreate: Initial Shizuku start() call completed")
+        } else {
+            Log.d(TRACKPAD_DEBUG_TAG, "onCreate: Initial Shizuku detector start skipped")
+        }
+        serviceCreated = true
+    }
+
+    private fun isModifiedOrDetachedTouch(connection: InputConnection?): Boolean =
+        connection == null || (connection !== currentInputConnection && connection !== otherInputConnection()) ||
+            ctrlPressed || ctrlPhysicallyPressed || ctrlLatchActive || ctrlOneShot ||
+            altPressed || altPhysicallyPressed || altLatchActive || altOneShot || symPage != 0
+
+    private fun handleSoftwareKeyboardTextInput(
+        text: String,
+        inputConnection: InputConnection?,
+        snapshot: StatusBarController.StatusSnapshot
+    ): Boolean {
+        val tap = snippetTap?.takeIf { it.connection === inputConnection && it.text == text }?.keyCode
+        snippetTap = null
+        val editor = currentInputConnection
+        if (inputConnection != null && inputConnection !== editor &&
+            SettingsManager.getPrefixlessEnabled(this) && inputConnection !== otherInputConnection()
+        ) return true
+        val normalSpace = text == " " && tap == KeyEvent.KEYCODE_SPACE
+        val settled = normalSpace && canFinishSnippet(editor)
+        interruptSpeechForEdit()
+        hangul.finish(editor)
+        val ic = inputConnection ?: return false
+
+        if (text == " ") {
+            if (::textExpansionController.isInitialized &&
+                textExpansionController.handleKeyDown(KeyEvent.KEYCODE_SPACE)
+            ) {
+                prefixless.clear()
+                return true
+            }
+            if (normalSpace && editor != null && handlePrefixlessSpace(editor, settled)) return true
+            prefixless.clear()
+            DeferredPunctuationSpaceTracker.prepareForTextCommit(this, ic, text)
+            return SoftwareKeyboardTextInputHandler.handleSpaceInput(
+                textInputController = textInputController,
+                inputConnection = ic,
+                shouldDisableDoubleSpaceToPeriod = snapshot.shouldDisableDoubleSpaceToPeriod,
+                shouldDisableAutoCapitalize = snapshot.shouldDisableAutoCapitalize,
+                shouldDisableSuggestions = snapshot.shouldDisableSuggestions,
+                onDoubleSpaceHandled = { suggestionController.onContextReset() },
+                onNormalBoundary = {
+                    suggestionController.onBoundaryKey(KeyEvent.KEYCODE_SPACE, null, ic).committed
+                },
+                onCommitSpace = {
+                    markSelectionUpdateSkipAfterCommit()
+                    ic.commitText(" ", 1)
+                },
+                onStatusBarUpdate = { updateStatusBarText() }
+            )
+        }
+
+        if (
+            handleBoundaryTextBeforeCommit(
+                text = text,
+                inputConnection = ic,
+                shouldDisableSuggestions = snapshot.shouldDisableSuggestions,
+                shouldDisableAutoCorrect = snapshot.shouldDisableAutoCorrect
+            )
+        ) {
+            if (::textExpansionController.isInitialized) textExpansionController.scheduleRefresh()
+            return true
+        }
+
+        markSelectionUpdateSkipAfterCommit()
+        if (DeferredPunctuationSpaceTracker.prepareForTextCommit(this, ic, text)) {
+            suggestionController.onContextReset()
+        }
+        // One-shot Shift belongs to the text the key committed, whatever its length (Uyghur لا).
+        val committed = if (tap != null && editor != null && editor === prefixlessEditor()) {
+            // The listener and field were checked above and composition has already finished.
+            commitDirectKey(editor, text)
+        } else {
+            prefixless.clear()
+            ic.commitText(text, 1)
+        }
+        if (committed && Character.isLetter(text.codePointAt(0))) {
+            modifierStateController.consumeShiftOneShot()
+        }
+        if (!snapshot.shouldDisableSuggestions) {
+            suggestionController.onCharacterCommitted(text, ic)
+        }
+        updateStatusBarText()
+        if (::textExpansionController.isInitialized) textExpansionController.scheduleRefresh()
+        return true
+    }
+
+    private fun handleBoundaryTextBeforeCommit(
+        text: String,
+        inputConnection: InputConnection?,
+        shouldDisableSuggestions: Boolean = inputContextState.shouldDisableSuggestions,
+        shouldDisableAutoCorrect: Boolean = inputContextState.shouldDisableAutoCorrect
+    ): Boolean {
+        interruptSpeechForEdit()
+        hangul.finish(currentInputConnection)
+        val ic = inputConnection ?: return false
+        if (text.length != 1) return false
+        val boundary = rocks.pkb.plektra.core.Punctuation.normalizeApostrophe(text[0])
+        if (boundary == '\'' || boundary !in rocks.pkb.plektra.core.Punctuation.BOUNDARY) {
+            return false
+        }
+        prefixless.clear()
+        if (inputContextState.isSnippetEditor) {
+            ic.commitText(text, 1)
+            return true
+        }
+        if (DeferredPunctuationSpaceTracker.prepareForTextCommit(this, ic, text)) {
+            suggestionController.onContextReset()
+        }
+        markSelectionUpdateSkipAfterCommit()
+        return inputEventRouter.handleBoundaryText(
+            context = this,
+            text = boundary.toString(),
+            inputConnection = ic,
+            shouldDisableSuggestions = shouldDisableSuggestions,
+            isAutoCorrectEnabled = SettingsManager.getAutoCorrectEnabled(this) && !shouldDisableAutoCorrect,
+            autoCorrectionManager = autoCorrectionManager,
+            updateStatusBar = { updateStatusBarText() }
+        )
+    }
+
+    private fun ctrlOrAlt(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> KeyEvent.KEYCODE_CTRL_LEFT
+        KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> KeyEvent.KEYCODE_ALT_LEFT
+        else -> null
+    }
+
+    private fun handleSoftwareKeyboardModifierKeyDown(keyCode: Int): Boolean {
+        ctrlOrAlt(keyCode)?.let { key ->
+            touchedModifier = key
+            heldByBoth = if (key == KeyEvent.KEYCODE_CTRL_LEFT) ctrlPressed else altPressed
+            if (heldByBoth) return true
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> {
+                modifierStateBeforeHold = modifierStateController.captureLogicalState()
+                variationInteractedDuringHold = false
+                otherKeyInteractedDuringHold = false
+                modifierDownTimes[keyCode] = SystemClock.uptimeMillis()
+                val result = modifierStateController.handleCtrlKeyDown(
+                    keyCode,
+                    isInputViewActive,
+                    onNavModeDeactivated = {
+                        navModeController.cancelNotification()
+                    }
+                )
+                if (result.shouldUpdateStatusBar || result.shouldRefreshStatusBar) {
+                    updateStatusBarText()
+                }
+                true
+            }
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> {
+                modifierStateBeforeHold = modifierStateController.captureLogicalState()
+                variationInteractedDuringHold = false
+                otherKeyInteractedDuringHold = false
+                modifierDownTimes[keyCode] = SystemClock.uptimeMillis()
+                if (symLayoutController.isSymActive()) {
+                    symLayoutController.closeSymPage()
+                }
+                val result = modifierStateController.handleAltKeyDown(keyCode)
+                if (result.shouldUpdateStatusBar || result.shouldRefreshStatusBar) {
+                    updateStatusBarText()
+                }
+                true
+            }
+            KEYCODE_SYM -> {
+                modifierDownTimes[keyCode] = SystemClock.uptimeMillis()
+                dispatchSoftwareKeyboardSyntheticKey(keyCode, KeyEvent.ACTION_DOWN)
+            }
+            else -> false
+        }
+    }
+
+    private fun handleSoftwareKeyboardModifierKeyUp(keyCode: Int): Boolean {
+        ctrlOrAlt(keyCode)?.let { key ->
+            if (touchedModifier != key) return true
+            touchedModifier = null
+            if (heldByBoth) {
+                heldByBoth = false
+                return true
+            }
+            val down = modifierDownTimes[keyCode]
+            if (down != null && SystemClock.uptimeMillis() - down > 300L &&
+                !otherKeyInteractedDuringHold && !variationInteractedDuringHold
+            ) {
+                // Like a physical hold, previewing a modifier without typing is not a tap.
+                modifierStateBeforeHold?.let(modifierStateController::restoreLogicalState)
+                modifierStateController.registerNonModifierKey()
+            }
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> {
+                val downTime = modifierDownTimes[keyCode] ?: 0L
+                val now = SystemClock.uptimeMillis()
+                val holdDuration = if (downTime > 0L) now - downTime else 0L
+                val wasTap = holdDuration < 300L && !otherKeyInteractedDuringHold && !variationInteractedDuringHold
+                val shortcutUsedDuringHold = otherKeyInteractedDuringHold
+
+                val result = modifierStateController.handleCtrlKeyUp(keyCode)
+                if (shortcutUsedDuringHold && ctrlOneShot && !ctrlLatchActive) {
+                    modifierStateController.ctrlOneShot = false
+                }
+                if (result.shouldUpdateStatusBar || wasTap || shortcutUsedDuringHold) {
+                    updateStatusBarText()
+                }
+                modifierDownTimes.remove(keyCode)
+                variationInteractedDuringHold = false
+                otherKeyInteractedDuringHold = false
+                modifierStateBeforeHold = null
+                true
+            }
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> {
+                val result = modifierStateController.handleAltKeyUp(keyCode)
+                if (result.shouldUpdateStatusBar || result.shouldRefreshStatusBar) {
+                    updateStatusBarText()
+                }
+                modifierDownTimes.remove(keyCode)
+                variationInteractedDuringHold = false
+                otherKeyInteractedDuringHold = false
+                modifierStateBeforeHold = null
+                true
+            }
+            KEYCODE_SYM -> {
+                val downTime = modifierDownTimes[keyCode] ?: 0L
+                val now = SystemClock.uptimeMillis()
+                val holdDuration = if (downTime > 0L) now - downTime else 0L
+                if (holdDuration >= AospKeyboardView.SYM_HOLD_MIN_MS && symLayoutController.currentSymPage() == 0) {
+                    symChordUsedSinceKeyDown = true
+                }
+                modifierDownTimes.remove(keyCode)
+                // Keep AOSP-rendered text SYM pages synchronous: the held-SYM preview and the
+                // activated SYM page use the same view, so posting KEY_UP would draw one frame
+                // of the base keyboard between them. Overlay pages replace the touched view and
+                // must still be posted to avoid mutating the hierarchy during touch dispatch.
+                if (symLayoutController.peekNextSymPage(onScreen = true) in 3..4) {
+                    uiHandler.post {
+                        dispatchSoftwareKeyboardSyntheticKey(keyCode, KeyEvent.ACTION_UP)
+                    }
+                } else {
+                    dispatchSoftwareKeyboardSyntheticKey(keyCode, KeyEvent.ACTION_UP)
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    // Both sources must dismiss the physical variation layer as well as logical Caps Lock.
+    private fun releaseLatchedShift() {
+        shiftLayerLatched = false
+        lastShiftTapUpTime = 0L
+        modifierStateController.clearShiftState(resetPressedState = true)
+        modifierStateBeforeHold = null
+        updateStatusBarText()
+    }
+
+    private fun registerSoftwareNonShiftInteraction() {
+        languageSwitch.interrupt()
+        hangulTaps.interrupt()
+        modifierStateController.registerNonModifierKey()
+        // A touch also breaks the physical Shift double-tap sequence, including
+        // when Shift is still down and its release would otherwise count as a tap.
+        lastShiftTapUpTime = 0L
+        if (shiftPhysicallyPressed) otherKeyInteractedDuringHold = true
+    }
+
+    private fun handleSoftwareHangulKey(
+        keyCode: Int,
+        text: String,
+        connection: InputConnection,
+        bundledLayoutName: String?
+    ): Boolean {
+        if (!HangulInputPolicy.supportsSoftwareKey(bundledLayoutName, keyCode, text)) return false
+
+        // The composer uses the original connection, never the UI wrapper.
+        val editor = currentInputConnection ?: return true
+        if (!hangulStyle || symPhysicallyPressed || symPage != 0 || dispatchingSoftwareKeyboardKey ||
+            !HangulInputPolicy.supportsEditor(inputContextState) || directBootLocked ||
+            TouchTraceHub.editorAllowsTrace || isQuickLauncherTarget()
+        ) return false
+
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            if (!hangul.active) return false
+            DeferredPunctuationSpaceTracker.clear()
+        } else {
+            interruptSpeechForEdit()
+            softwareHangulUsed = true
+            registerSoftwareNonShiftInteraction()
+            if (DeferredPunctuationSpaceTracker.prepareForTextCommit(this, connection, text)) {
+                suggestionController.onContextReset()
+            }
+        }
+        val autoCorrect = SettingsManager.getAutoCorrectEnabled(this) && !inputContextState.shouldDisableAutoCorrect
+        return handleHangulKey(keyCode, null, editor, text, autoCorrect)
+    }
+
+    private fun handleSoftwareKeyboardKeyStroke(
+        keyCode: Int,
+        text: String,
+        connection: InputConnection?,
+        bundledLayoutName: String?
+    ): Boolean {
+        languageSwitch.interrupt()
+        hangulTaps.interrupt()
+        val enter = keyCode == KeyEvent.KEYCODE_ENTER
+        // Check the listener before a modifier can redirect its key to the current editor.
+        if (bundledLayoutName == LayoutFileStore.DUBEOLSIK &&
+            (connection == null || (connection !== currentInputConnection && connection !== otherInputConnection()))
+        ) return true
+        if (enter) {
+            // A detached listener must never dispatch Enter to whichever app now has focus.
+            if (connection == null || connection !== otherInputConnection()) return true
+            if (!hangulStyle || (!usesBundledHangul && bundledLayoutName != LayoutFileStore.DUBEOLSIK) ||
+                !HangulInputPolicy.supportsEditor(inputContextState) || directBootLocked
+            ) return false
+        }
+        val consumeCtrlOneShotAfterStroke = ctrlOneShot && !ctrlLatchActive && !ctrlLatchFromNavMode
+        val softwareModifierActive =
+            symTogglePendingOnKeyUp ||
+                symLayoutController.currentSymPage() in 1..4 ||
+                altPressed ||
+                altPhysicallyPressed ||
+                altLatchActive ||
+                altOneShot ||
+                ctrlPressed ||
+                ctrlPhysicallyPressed ||
+                ctrlLatchActive ||
+                ctrlOneShot ||
+                ctrlLatchFromNavMode
+        if (!enter && !softwareModifierActive) {
+            if (connection == null) return false
+            if (handleSoftwareHangulKey(keyCode, text, connection, bundledLayoutName)) return true
+            if (keyCode != KeyEvent.KEYCODE_DEL) return false
+            val editor = prefixlessEditor() ?: return false
+            if (isModifiedOrDetachedTouch(connection)) return true
+            // Keep the plain DEL pair. Only a later verified key may continue this word.
+            hangul.finish(editor)
+            prefixless.delete(editor)
+            editor.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+            editor.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+            return true
+        }
+        // Software Backspace has always sent a plain DEL pair to the editor.
+        if (keyCode == KeyEvent.KEYCODE_DEL) return false
+        val enterMeta = if (enter) buildSoftwareKeyboardMetaState(keyCode) else 0
+        val (downHandled, upHandled) = try {
+            dispatchingSoftwareKeyboardKey = true
+            dispatchSoftwareKeyboardSyntheticKey(keyCode, KeyEvent.ACTION_DOWN) to
+                dispatchSoftwareKeyboardSyntheticKey(keyCode, KeyEvent.ACTION_UP)
+        } finally {
+            dispatchingSoftwareKeyboardKey = false
+        }
+        if ((downHandled || upHandled) && SettingsManager.isQuickLauncherShortcut(this, keyCode)) {
+            candidatesBarController.cancelSoftwareKeyboardTouchState()
+        }
+        if (consumeCtrlOneShotAfterStroke && (downHandled || upHandled)) {
+            modifierStateController.ctrlOneShot = false
+            updateStatusBarText()
+        }
+        if (enter) {
+            // A physical unhandled down goes to the app even when the IME handles up.
+            if (!downHandled && connection != null && connection === otherInputConnection()) {
+                val now = SystemClock.uptimeMillis()
+                val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, enterMeta)
+                connection.sendKeyEvent(down)
+                connection.sendKeyEvent(KeyEvent.changeAction(down, KeyEvent.ACTION_UP))
+            }
+            return true
+        }
+        return downHandled || upHandled
+    }
+
+    private fun dispatchSoftwareKeyboardSyntheticKey(keyCode: Int, action: Int): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val metaState = buildSoftwareKeyboardMetaState(keyCode)
+        val event = KeyEvent(
+            now,
+            now,
+            action,
+            keyCode,
+            0,
+            metaState,
+            android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            KeyEvent.FLAG_SOFT_KEYBOARD,
+            android.view.InputDevice.SOURCE_KEYBOARD
+        )
+        return if (action == KeyEvent.ACTION_DOWN) {
+            onKeyDown(keyCode, event)
+        } else {
+            onKeyUp(keyCode, event)
+        }
+    }
+
+    private fun buildSoftwareKeyboardMetaState(keyCode: Int): Int {
+        var metaState = 0
+        val ctrlActive = keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+            keyCode == KeyEvent.KEYCODE_CTRL_RIGHT ||
+            ctrlPressed ||
+            ctrlPhysicallyPressed ||
+            ctrlLatchActive ||
+            ctrlOneShot ||
+            ctrlLatchFromNavMode
+        if (ctrlActive) {
+            metaState = metaState or KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        }
+        val shifted = if (keyCode == KeyEvent.KEYCODE_ENTER ||
+            (ctrlActive && hangulStyle && candidatesBarController.showingDubeolsikLetters)
+        ) {
+            shiftLayerLatched || (shiftOneShot && !modifierStateController.shiftOneShotAutomatic)
+        } else shiftOneShot || capsLockEnabled
+        if (shiftPressed || shiftPhysicallyPressed || shifted) {
+            metaState = metaState or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        }
+        if (altPressed || altPhysicallyPressed || altOneShot || altLatchActive) {
+            metaState = metaState or KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+        }
+        return metaState
+    }
+
+    private fun buildTrackpadGestureDetector(): TrackpadGestureDetector {
+        val gesturesEnabled = SettingsManager.getTrackpadGesturesEnabled(this)
+        val swipeThreshold = SettingsManager.getTrackpadSuggestionSwipeThreshold(this).toInt()
+        val eventDeviceSelection = SettingsManager.getTrackpadShizukuDevice(this)
+        val fallbackEventDevice = resolveTrackpadEventDevice()
+        Log.d(
+            TRACKPAD_DEBUG_TAG,
+            "buildTrackpadGestureDetector() - gesturesEnabled=$gesturesEnabled, swipeThreshold=$swipeThreshold, eventDeviceSelection=$eventDeviceSelection, fallbackEventDevice=$fallbackEventDevice"
+        )
+        return TrackpadGestureDetector(
+            isEnabled = { shouldStartShizukuTrackpadDetector() },
+            onSwipeUp = { third -> acceptSuggestionAtIndex(third) },
+            scope = trackpadScope,
+            swipeUpThreshold = swipeThreshold,
+            eventDeviceSelection = eventDeviceSelection,
+            fallbackEventDevice = fallbackEventDevice
+        )
+    }
+
+    private fun resolveTrackpadEventDevice(): String {
+        return TrackpadEventDeviceResolver.resolve(
+            physicalKeyboardName = DeviceSpecific.physicalKeyboardName(),
+            firmwareIncremental = Build.VERSION.INCREMENTAL.orEmpty()
+        )
+    }
+    
+    override fun onDestroy() {
+        Privacy.remove(privacyObserver)
+        endPrivacySession()
+        prefixless.clear()
+        languageSwitch.supersede()
+        endSwitchEditor()
+        resetTrackpadSession()
+        if (::alternateCharacterManager.isInitialized) alternateCharacterManager.resetTransientState()
+        if (::textExpansionController.isInitialized) textExpansionController.clear()
+        cancelPendingSelectionDrivenUiWork()
+        hangul.finish(currentInputConnection)
+        hangul.reset()
+        boundaryConnection = null
+        serviceCreated = false
+        if (::keyboardVisibilityController.isInitialized) keyboardVisibilityController.onInputUnbound()
+        disableSmoothCaretExperiment()
+        if (::smoothCaretOverlayController.isInitialized) smoothCaretOverlayController.release()
+        caretBadgeController.destroy()
+        ClicksAccessibilityKeyBridge.unregister(this)
+        QuickLauncherSession.unregisterListener(quickLauncherSessionListener)
+        clicksPowerShiftTapFilter.reset()
+        accidentalKeyPressFilter.reset()
+        clicksPowerButtonEventMapper.reset()
+        expansionAssetScope.cancel()
+        super.onDestroy()
+        pendingInputDeviceModeRefresh?.let { uiHandler.removeCallbacks(it) }
+        pendingInputDeviceModeRefresh = null
+        pendingKeyboardSurfaceTransition?.let { uiHandler.removeCallbacks(it) }
+        pendingKeyboardSurfaceTransition = null
+        clicksConnectionChangePending = false
+        clicksDisconnectPending = false
+        connectedClicksInputDeviceIds.clear()
+        inputManager?.unregisterInputDeviceListener(inputDeviceListener)
+        inputManager = null
+        // Remove listener when service is destroyed
+        prefsListener?.let {
+            prefs.unregisterOnSharedPreferenceChangeListener(it)
+        }
+        rocks.pkb.plektra.ThemeTextureStore.removeAvailabilityListener(themeImageAvailabilityListener)
+        
+        cancelSpeechRecognition()
+        speechScope.cancel()
+        // Cleanup SpeechRecognitionManager
+        speechRecognitionManager?.destroy()
+        speechRecognitionManager = null
+
+        // Cleanup ClipboardHistoryManager
+        if (::suggestionController.isInitialized) {
+            suggestionController.destroy()
+        }
+        if (clipboardHistoryStarted) clipboardHistoryManager.onDestroy()
+        DirectBootStorage.removeUnlockListener(directBootUnlockListener)
+        typingSoundPlayer.release()
+
+        // Unregister permission result receiver
+        permissionResultReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error while unregistering permission result receiver")
+            }
+        }
+        
+        userDictionaryReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error while unregistering user dictionary receiver")
+            }
+        }
+        
+        additionalSubtypesReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error while unregistering additional subtypes receiver")
+            }
+        }
+        multiTapController.cancelAll()
+        updateNavModeStatusIcon(false)
+        trackpadDecorMotionView?.setOnGenericMotionListener(null)
+        trackpadDecorMotionView = null
+
+        // Stop trackpad gesture detection
+        trackpadGestureDetector.stop()
+        trackpadScope.cancel()
+        uiHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun startClipboardHistory() {
+        if (clipboardHistoryStarted) return
+        clipboardHistoryStarted = true
+        clipboardHistoryManager.onCreate()
+    }
+
+    /**
+     * Runs once after the user unlocks: everything read from the device-protected snapshot is
+     * reloaded from credential-protected storage and the deferred features start.
+     */
+    private fun completeDirectBootHandoff() {
+        refreshDisplayLanguage()
+        languageSwitch.reload()
+        reloadHangulTapSettings()
+        // onCreate wrote these to memory only.
+        SettingsManager.endFieldScopedVirtualKeyboard(this)
+        // Switching the storage notifies no listener; the surface follows the credential settings here.
+        val surfaceMode = SettingsManager.resolveEffectiveSoftwareKeyboardMode(this)
+        if (directBootSurfaceMode != null && surfaceMode != directBootSurfaceMode) scheduleKeyboardSurfaceTransition(surfaceMode)
+        directBootSurfaceMode = null
+        SettingsManager.initializeNavModeMappingsFile(this)
+        clearAltOnSpaceEnabled = SettingsManager.getClearAltOnSpace(this)
+        physicalKeyboardProfileOverride = SettingsManager.getPhysicalKeyboardProfileOverride(this)
+        applyImeCaptionBarVisibility()
+        updateModifierTapLatchSettings()
+        typingSoundPlayer.reload()
+        alternateCharacterManager.reloadSymMappings()
+        alternateCharacterManager.reloadSymMappings2()
+        alternateCharacterManager.reloadModifierAndDeviceSymMappings()
+        alternateCharacterManager.reloadLongPressThreshold()
+        reloadNavModeMappings()
+        AutoCorrector.loadCorrections(assets, this)
+        loadKeyboardLayout()
+        switchToLayout(activeKeyboardLayoutName, showToast = false)
+        // The bar caches static and email variations read from the snapshot; as on variations_updated.
+        candidatesBarController.invalidateStaticVariations()
+        keyboardVisibilityController.syncStatusBarPresentationModeFromSettings()
+        registerAdditionalSubtypes()
+        suggestionController.updateLocale(getLocaleFromSubtype(), forceReload = true)
+        startClipboardHistory()
+        candidatesBarController.updateClipboardCount(clipboardHistoryManager.getHistorySize())
+        prepareEnabledExpansionAssets()
+        refreshSmoothCaretExperiment()
+        trackpadGestureDetector.stop()
+        trackpadGestureDetector = buildTrackpadGestureDetector()
+        if (shouldStartShizukuTrackpadDetector()) trackpadGestureDetector.start()
+        refreshPlektraSurfaceBlock()
+        if (isInputViewActive) suggestionController.readInitialContext(currentInputConnection)
+        invalidateRenderedStatusSnapshot()
+        updateStatusBarText()
+        keyboardVisibilityController.onKeyboardBarConfigurationChanged()
+    }
+
+    /** Plektra's activities are not available before unlock; a launch must not end the IME. */
+    override fun startActivity(intent: Intent) {
+        startActivity(intent, null)
+    }
+
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        try {
+            super.startActivity(intent, options)
+        } catch (e: android.content.ActivityNotFoundException) {
+            if (!directBootLocked) throw e
+            Log.w(TAG, "Activity unavailable before unlock")
+        }
+    }
+
+    private fun prepareEnabledExpansionAssets() {
+        expansionAssetScope.launch {
+            if (::emojiShortcodeSource.isInitialized && SettingsManager.getEmojiShortcodesEnabled(this@PhysicalKeyboardInputMethodService)) {
+                emojiShortcodeSource.prepare()
+            }
+            if (::symbolShortcodeSource.isInitialized && SettingsManager.getSymbolShortcodesEnabled(this@PhysicalKeyboardInputMethodService)) {
+                symbolShortcodeSource.prepare()
+            }
+        }
+    }
+
+    override fun onCreateInputView(): View? = keyboardVisibilityController.onCreateInputView()
+
+    /**
+     * Creates the candidates view shown when the soft keyboard is disabled.
+     * Uses a separate StatusBarController instance to provide identical functionality.
+     */
+    override fun onCreateCandidatesView(): View? = keyboardVisibilityController.onCreateCandidatesView()
+
+    override fun onStartCandidatesView(info: EditorInfo?, restarting: Boolean) {
+        hangulTaps.interrupt()
+        super.onStartCandidatesView(info, restarting)
+        isInputViewActive = inputContextState.isEditable
+        keyboardVisibilityController.onCandidatesViewStarted()
+        updateStatusBarText()
+        traceImeVisibility("onStartCandidatesView restarting=$restarting")
+    }
+
+    override fun onFinishCandidatesView(finishingInput: Boolean) {
+        hangulTaps.interrupt()
+        // Both framework view-finish hooks call finishComposingText on a non-terminal
+        // hide. Skip that side effect only for our own rebind of this editor.
+        if (finishingInput || !keyboardVisibilityController.isRebindingCurrentEditor()) {
+            hangul.reset()
+            alternateCharacterManager.resetTransientState()
+            super.onFinishCandidatesView(finishingInput)
+        }
+        keyboardVisibilityController.onCandidatesViewFinished(finishingInput)
+    }
+
+    /**
+     * The standard backend uses the input view for both compact hardware UI and software keys.
+     * Only the experimental hardware backend uses Android's separate candidates lifecycle.
+     */
+    override fun onEvaluateInputViewShown(): Boolean {
+        val systemShouldShowInputView = super.onEvaluateInputViewShown()
+        val resolvedShowInputView =
+            keyboardVisibilityController.onEvaluateInputViewShown(systemShouldShowInputView)
+        requestedInputViewShown = resolvedShowInputView
+        return resolvedShowInputView
+    }
+
+    // The app whose text field last started, so a search bar can be told focused by an app as it
+    // opens from one the user went to in an app already open. Forgotten when another app's window
+    // starts an input without a text field, such as the launcher's on Home: the app opened again
+    // from there waits again.
+    private var lastTextFieldPackage: String? = null
+
+    private fun forgetTextFieldAppWhenAnotherStarts(info: EditorInfo?) {
+        if (info?.packageName != lastTextFieldPackage) lastTextFieldPackage = null
+    }
+
+    /** An app opening on its search bar, with Search bars wait for typing on. */
+    private fun searchBarWaitsForTyping(info: EditorInfo?): Boolean {
+        val pkg = info?.packageName
+        val openedApp = pkg != null && pkg != lastTextFieldPackage
+        lastTextFieldPackage = pkg
+        return openedApp && pkg != packageName && SearchBarWait.isActive(this) && SearchBarWait.isSearchBar(info)
+    }
+
+    override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean {
+        if (!keyboardVisibilityController.allowsSurface()) return false
+        // Decide before Plektra answers with its own show request, which settles an open decision.
+        val openKeypad = hardwareKeypadAutoOpen.onShowRequested(configChange)
+        val accepted = super.onShowInputRequested(flags, configChange)
+        if (::keyboardVisibilityController.isInitialized) {
+            keyboardVisibilityController.onExplicitShowRequested()
+        }
+        if (openKeypad) openKeypadForCurrentField()
+        traceImeVisibility("onShowInputRequested accepted=$accepted flags=$flags")
+        return !keyboardVisibilityController.usesCandidatesView()
+    }
+
+    override fun onComputeInsets(outInsets: InputMethodService.Insets?) {
+        super.onComputeInsets(outInsets)
+        val decor = window?.window?.decorView ?: return
+        outInsets ?: return
+        if (!isFullscreenMode && ::candidatesBarController.isInitialized) {
+            // Content and touch geometry come from the same attached, visible child. Neither
+            // a requested surface nor Android's cached candidates-started flag is sufficient.
+            ImeInsetsPolicy.applyRenderedContentInsets(
+                outInsets,
+                candidatesBarController.visibleBoundsInWindow(),
+                decor.height
+            )
+        }
+    }
+
+    private fun traceImeVisibility(event: String) {
+        if (!BuildConfig.DEBUG) return
+        val bounds = if (::candidatesBarController.isInitialized) {
+            candidatesBarController.visibleBoundsInWindow()
+        } else null
+        Log.i("PlektraImeVisibility", "$event active=$isInputViewActive " +
+            "inputShown=$isInputViewShown requestedInput=$requestedInputViewShown bounds=$bounds")
+    }
+
+    private fun synchronizeCandidatesContainerVisibility() {
+        // InputMethodService can leave fullscreenArea INVISIBLE when an already-open input
+        // window changes to candidates-only mode. Toggling the public extract-view state makes
+        // the framework recompute that container; the second call restores the original state.
+        setExtractViewShown(false)
+        setExtractViewShown(true)
+    }
+
+    /** Every show request of Plektra's own goes through here. */
+    private fun requestOwnShow(flags: Int = 0) {
+        // Android cannot tell this request's answer from an app request; see HardwareKeypadAutoOpen.
+        hardwareKeypadAutoOpen.settle()
+        requestShowSelf(flags)
+    }
+
+    /**
+     * Evaluates whether the IME should run in fullscreen mode.
+     */
+    override fun onEvaluateFullscreenMode(): Boolean {
+        // Keep the compact candidates surface available outside extract mode.
+        return false
+    }
+
+    @Deprecated("Deprecated Android callback; kept to clear emoji search capture when the target view is clicked.")
+    @Suppress("DEPRECATION")
+    override fun onViewClicked(focusChanged: Boolean) {
+        super.onViewClicked(focusChanged)
+        if (symPage == 4 && ::candidatesBarController.isInitialized) {
+            disableEmojiSearchInputCapture()
+        }
+    }
+
+    override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo?) {
+        super.onUpdateCursorAnchorInfo(cursorAnchorInfo)
+        caretBadgeController.onCursorAnchorInfo(cursorAnchorInfo)
+        if (smoothCaretEditorHidden && ::smoothCaretOverlayController.isInitialized) {
+            smoothCaretOverlayController.update(cursorAnchorInfo)
+        }
+        if (
+            symPage != 4 ||
+            !::candidatesBarController.isInitialized ||
+            !candidatesBarController.isEmojiPickerSearchInputActive()
+        ) {
+            return
+        }
+        if (ignoreNextEmojiSearchCursorAnchorUpdate) {
+            ignoreNextEmojiSearchCursorAnchorUpdate = false
+            return
+        }
+        // With the selection the app last reported, only the caret's place on screen changed, as when
+        // the picker opens over the smaller SYM page and the editor lays out again: typing stays in
+        // the search. A moved caret also reaches onUpdateSelection, which hands typing back there.
+        val anchorStart = cursorAnchorInfo?.selectionStart ?: -1
+        val anchorEnd = cursorAnchorInfo?.selectionEnd ?: -1
+        if (anchorStart >= 0 && (
+                (anchorStart == lastEditorSelectionStart && anchorEnd == lastEditorSelectionEnd) ||
+                    (anchorStart == anchorEnd && anchorStart in pendingEmojiSearchCommitCursors))
+        ) {
+            return
+        }
+        disableEmojiSearchInputCapture()
+    }
+
+    private fun refreshSmoothCaretExperiment() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            disableSmoothCaretExperiment()
+            return
+        }
+        val shouldEnable = !plektraSurfacesBlocked &&
+            SettingsManager.getExperimentalSmoothCaret(this) &&
+            ::smoothCaretOverlayController.isInitialized &&
+            smoothCaretOverlayController.canShow() &&
+            inputContextState.isEditable &&
+            currentPackageName != packageName
+        if (!shouldEnable) {
+            disableSmoothCaretExperiment()
+            return
+        }
+        val connection = currentInputConnection ?: return
+        smoothCaretEditorHidden = connection.setImeConsumesInput(true)
+        if (!smoothCaretEditorHidden) {
+            smoothCaretOverlayController.hide()
+            return
+        }
+        syncCursorAnchorMonitoring()
+    }
+
+    private fun disableSmoothCaretExperiment() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && smoothCaretEditorHidden) {
+            currentInputConnection?.setImeConsumesInput(false)
+        }
+        smoothCaretEditorHidden = false
+        if (::smoothCaretOverlayController.isInitialized) {
+            if (plektraSurfacesBlocked) smoothCaretOverlayController.release()
+            else smoothCaretOverlayController.hide()
+        }
+        syncCursorAnchorMonitoring()
+    }
+
+    /**
+     * Resets all modifier key states.
+     * Called when leaving a field or closing/reopening the keyboard.
+     * @param preserveNavMode If true, keeps Ctrl latch active when nav mode is enabled.
+     */
+    private fun resetModifierStates(preserveNavMode: Boolean = false) {
+        shiftLayerLatched = false
+        altModifierLayerLatched = false
+        lastShiftTapUpTime = 0L
+        lastAltTapUpTime = 0L
+        modifierStateBeforeHold = null
+        modifierDownTimes.clear()
+        touchedModifier = null
+        heldByBoth = false
+        variationInteractedDuringHold = false
+        otherKeyInteractedDuringHold = false
+        symTogglePendingOnKeyUp = false
+        symChordUsedSinceKeyDown = false
+        symPhysicallyPressed = false
+        consumedSymEditKeys.clear()
+
+        modifierStateController.resetModifiers(
+            preserveNavMode = preserveNavMode,
+            onNavModeCancelled = { navModeController.cancelNotification() }
+        )
+        
+        symLayoutController.reset()
+        alternateCharacterManager.resetTransientState()
+        deactivateVariations()
+        refreshStatusBar()
+        navModeController.refreshNavModeState()
+    }
+
+    /**
+     * A key the emoji search took (typed into it, or a Ctrl shortcut on it) before the generic
+     * key handling: it counts as a key used during a held modifier, so releasing Ctrl (or Shift)
+     * afterwards doesn't leave it on as if it had been tapped alone. A [ctrlShortcut] uses up a
+     * one-shot Ctrl like any shortcut; a latched Ctrl stays for the next one. Committed search
+     * text consumes one-shot Shift while leaving a held Shift and Caps Lock active.
+     */
+    private fun onEmojiSearchKeyUsed(event: KeyEvent?, ctrlShortcut: Boolean, textCommitted: Boolean = false) {
+        if ((event?.repeatCount ?: 0) == 0) otherKeyInteractedDuringHold = true
+        modifierStateController.registerNonModifierKey()
+        // A held Ctrl's one-shot is cleared on its release, now that a key was used during the hold
+        if (ctrlShortcut && ctrlOneShot && !ctrlLatchActive && !ctrlPhysicallyPressed && !ctrlPressed) {
+            ctrlOneShot = false
+            updateStatusBarText()
+        }
+        if (textCommitted && modifierStateController.consumeShiftOneShot()) {
+            updateStatusBarText()
+        }
+    }
+
+    private fun disableEmojiSearchInputCapture() {
+        if (::candidatesBarController.isInitialized) {
+            candidatesBarController.disableEmojiPickerSearchInputCapture()
+        }
+        emojiSearchExternalSelectionStart = null
+        emojiSearchExternalSelectionEnd = null
+        pendingEmojiSearchCommitCursors.clear()
+        emojiSearchCursorAnchorMonitoringRequested = false
+        ignoreNextEmojiSearchCursorAnchorUpdate = false
+        // Not requestCursorUpdates(0) - the caret badge may still need updates.
+        syncCursorAnchorMonitoring()
+    }
+
+    // The editor selection in document positions, like onUpdateSelection and the picks' cursors;
+    // ExtractedText counts from its startOffset.
+    private val ExtractedText.absoluteSelectionStart: Int get() = startOffset + selectionStart
+    private val ExtractedText.absoluteSelectionEnd: Int get() = startOffset + selectionEnd
+
+    /** Whether the editor's caret is at [position]; true when the editor cannot tell. */
+    private fun editorCaretIsAt(inputConnection: InputConnection?, position: Int): Boolean {
+        // Read the resulting caret position through the connection that received the pick.
+        val extracted = inputConnection?.getExtractedText(ExtractedTextRequest(), 0) ?: return true
+        return extracted.absoluteSelectionStart == position && extracted.absoluteSelectionEnd == position
+    }
+
+    private fun updateEmojiSearchExternalSelectionSnapshot(inputConnection: InputConnection?) {
+        val extracted = inputConnection?.getExtractedText(ExtractedTextRequest(), 0)
+        emojiSearchExternalSelectionStart = extracted?.absoluteSelectionStart
+        emojiSearchExternalSelectionEnd = extracted?.absoluteSelectionEnd
+    }
+
+    private fun shouldReturnEmojiSearchFocusToApp(inputConnection: InputConnection?): Boolean {
+        val extracted = inputConnection?.getExtractedText(ExtractedTextRequest(), 0) ?: return false
+        val start = extracted.absoluteSelectionStart
+        val end = extracted.absoluteSelectionEnd
+        val previousStart = emojiSearchExternalSelectionStart
+        val previousEnd = emojiSearchExternalSelectionEnd
+        emojiSearchExternalSelectionStart = start
+        emojiSearchExternalSelectionEnd = end
+        if (previousStart == null || previousEnd == null) {
+            return false
+        }
+        // The app has applied every pick before this key. A caret where the last one leaves it is
+        // that pick whose selection report is still on its way; otherwise no report will match.
+        if (start == end && start == pendingEmojiSearchCommitCursors.lastOrNull()) {
+            return false
+        }
+        pendingEmojiSearchCommitCursors.clear()
+        return previousStart != start || previousEnd != end
+    }
+
+    private fun ensureEmojiSearchCursorAnchorMonitoring(inputConnection: InputConnection?) {
+        if (emojiSearchCursorAnchorMonitoringRequested) {
+            return
+        }
+        val requested = inputConnection?.requestCursorUpdates(
+            InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
+        ) == true
+        if (requested) {
+            emojiSearchCursorAnchorMonitoringRequested = true
+            ignoreNextEmojiSearchCursorAnchorUpdate = true
+        }
+    }
+
+    // Cursor-update arbitration between emoji search, Plektra's smooth caret, and the badge.
+
+    private fun cursorAnchorUpdatesWanted(): Boolean =
+        emojiSearchCursorAnchorMonitoringRequested ||
+            smoothCaretEditorHidden ||
+            caretBadgeMonitoring
+
+    /**
+     * Emoji-picker search, the smooth caret, and the modifier badge all want the editor's caret
+     * position. [InputConnection.requestCursorUpdates] is a single switch, so whichever consumer
+     * finished last used to turn it off underneath the others. All three needs are resolved here.
+     */
+    private fun syncCursorAnchorMonitoring() {
+        val inputConnection = currentInputConnection ?: return
+        val flags = if (cursorAnchorUpdatesWanted()) {
+            InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
+        } else {
+            0
+        }
+        val accepted = inputConnection.requestCursorUpdates(flags)
+        cursorUpdatesAccepted = accepted || flags == 0
+        cursorUpdateAttempts++
+        Log.d(TAG, "requestCursorUpdates flags=$flags accepted=$accepted attempt=$cursorUpdateAttempts")
+    }
+
+    /**
+     * Starts asking a newly connected editor for cursor updates.
+     *
+     * Hooked from onStartInput rather than only onStartInputView: with a hardware keyboard the IME
+     * frequently never creates an input view at all, so onStartInputView does not fire and a field
+     * focused in, say, Messages was never asked for its caret position. requestCursorUpdates is
+     * scoped to one InputConnection, so every new editor drops it and it has to be asked for again.
+     *
+     * Editors are not always ready to answer immediately and some refuse the first request outright,
+     * so a few attempts are staged over the first second rather than relying on the user pressing a
+     * key to drive a retry - the first Shift of a field would otherwise be spent establishing this.
+     */
+    private fun beginCursorAnchorMonitoring() {
+        caretBadgeController.onEditorStarted()
+        // The new editor starts with updates off; the next status refresh decides whether the badge needs them.
+        caretBadgeMonitoring = false
+        cursorUpdatesAccepted = false
+        cursorUpdateAttempts = 0
+        // A fresh connection starts with updates off, so there is nothing to ask for or undo.
+        if (!cursorAnchorUpdatesWanted()) return
+        syncCursorAnchorMonitoring()
+        for (delay in CURSOR_UPDATE_RETRY_DELAYS_MS) {
+            uiHandler.postDelayed({ retryCursorAnchorMonitoringIfNeeded() }, delay)
+        }
+    }
+
+    /**
+     * Asks again for cursor updates when the editor turned the first request down, up to a small
+     * cap so an editor that genuinely does not support them is not retried on every keystroke.
+     */
+    private fun retryCursorAnchorMonitoringIfNeeded() {
+        if (!cursorAnchorUpdatesWanted()) return
+        if (cursorUpdatesAccepted || cursorUpdateAttempts >= MAX_CURSOR_UPDATE_ATTEMPTS) return
+        syncCursorAnchorMonitoring()
+    }
+    
+    /**
+     * Shows the surface appropriate for the effective keyboard mode: the full input view in
+     * virtual mode, or the candidates/status surface in hardware mode.
+     */
+    private fun ensureImeSurfaceVisible() {
+        keyboardVisibilityController.ensureImeSurfaceVisible()
+    }
+    /**
+     * Aggiorna la status bar delegando al controller dedicato.
+     */
+    private fun updateStatusBarText() {
+        val totalStart = ImePerfLogger.mark()
+        var variationMs = 0L
+        var suggestionsMs = 0L
+        var updateBarsMs = 0L
+
+        val slimModeActive = candidatesBarController.isSlimModeActive()
+        val effectiveSoftwareKeyboardMode = SettingsManager.resolveEffectiveSoftwareKeyboardMode(this)
+        val variationStart = ImePerfLogger.mark()
+        val variationSnapshot = if (!rocks.pkb.plektra.KeyboardBarConfiguration.read(this).presentation(slimModeActive).actions) {
+            VariationStateController.Snapshot(isActive = false, lastInsertedChar = null, variations = emptyList())
+        } else {
+            variationStateController.refreshFromCursor(
+                currentInputConnection,
+                inputContextState.shouldDisableVariations,
+                hasActiveSelection = editorHasActiveSelection
+            )
+        }
+        variationMs = ImePerfLogger.elapsedMs(variationStart)
+        val clipboardCount = clipboardHistoryManager?.getHistorySize() ?: 0
+        
+        val modifierSnapshot = modifierStateController.snapshot()
+        val state = inputContextState
+        val addWordCandidate = if (
+            editorSession?.canRecord() != true || state.shouldDisablePersonalizedLearning ||
+            state.shouldDisableSuggestions ||
+            isSpeechRecognitionActive ||
+            !SettingsManager.getSuggestionsAddWordButtonEnabled(this)
+        ) {
+            null
+        } else {
+            suggestionController.pendingAddWord()
+        }
+        val suggestionsEnabled = SettingsManager.isExperimentalSuggestionsEnabled(this) && rocks.pkb.plektra.KeyboardBarConfiguration.read(this)
+            .presentation(SettingsManager.getSlimModeActive(this)).suggestions
+        val suggestionsStart = ImePerfLogger.mark()
+        val baseSuggestions = when {
+            Privacy.restoring || editorSession?.current() != true || state.shouldDisableSuggestions -> emptyList()
+            isSpeechRecognitionActive -> if (SpeechSettings.continuousPreview(this))
+                speechPreviewWords.takeIf { it.isNotEmpty() }?.let { listOf(it.joinToString(" ")) }.orEmpty()
+                else speechPreviewWords.takeLast(3)
+            suggestionsEnabled -> visibleSuggestionStrings()
+            else -> emptyList()
+        }
+        suggestionsMs = ImePerfLogger.elapsedMs(suggestionsStart)
+        val softwareSymPreviewProjection = buildSoftwareSymPreviewProjection(modifierSnapshot)
+        val ctrlPreviews = buildSoftwareCtrlPreviewLabels(modifierSnapshot)
+        val snapshot = StatusBarController.StatusSnapshot(
+            capsLockEnabled = modifierSnapshot.capsLockEnabled,
+            automaticShift = modifierStateController.shiftOneShotAutomatic || modifierStateController.capsLockAutomatic,
+            shiftPhysicallyPressed = modifierSnapshot.shiftPhysicallyPressed,
+            shiftOneShot = modifierSnapshot.shiftOneShot,
+            ctrlLatchActive = modifierSnapshot.ctrlLatchActive,
+            ctrlPhysicallyPressed = modifierSnapshot.ctrlPhysicallyPressed,
+            ctrlOneShot = modifierSnapshot.ctrlOneShot,
+            ctrlLatchFromNavMode = modifierSnapshot.ctrlLatchFromNavMode,
+            altLatchActive = modifierSnapshot.altLatchActive,
+            altPhysicallyPressed = modifierSnapshot.altPhysicallyPressed,
+            altOneShot = modifierSnapshot.altOneShot,
+            symPage = symPage,
+            symPhysicallyPressed = symPhysicallyPressed,
+            clipboardCount = clipboardCount,
+            variations = variationSnapshot.variations,
+            suggestions = baseSuggestions,
+            addWordCandidate = addWordCandidate,
+            speechPreviewActive = isSpeechRecognitionActive,
+            lastInsertedChar = variationSnapshot.lastInsertedChar,
+            // Granular smart features flags
+            shouldDisableSuggestions = state.shouldDisableSuggestions,
+            shouldDisableAutoCorrect = state.shouldDisableAutoCorrect,
+            shouldDisableAutoCapitalize = shouldDisableAutoCapitalize,
+            shouldDisableDoubleSpaceToPeriod = state.shouldDisableDoubleSpaceToPeriod,
+            shouldDisableVariations = state.shouldDisableVariations,
+            isEmailField = state.isEmailField,
+            shiftLayerLatched = shiftLayerLatched,
+            altModifierLayerLatched = altModifierLayerLatched,
+            activeKeyboardLayoutName = activeKeyboardLayoutName,
+            softwareSymPreviewLabels = softwareSymPreviewProjection.contentByKeyCode,
+            softwareSymPreviewTextLabels = softwareSymPreviewProjection.contentByBaseText,
+            softwareCtrlPreviewLabels = ctrlPreviews.labels,
+            softwareCtrlDescriptionRes = ctrlPreviews.descriptions,
+            softwareCtrlPreviewIconRes = buildSoftwareCtrlPreviewIconRes(modifierSnapshot),
+            softwareCtrlPreviewActive = shouldShowSoftwareCtrlPreview(modifierSnapshot),
+            softwareAltPreviewLabels = buildSoftwareAltPreviewLabels(modifierSnapshot),
+            softwareAltPreviewActive = shouldShowSoftwareAltPreview(modifierSnapshot),
+            softwareKeypad = softwareKeypadSession.resolved(),
+            keypadAccessAvailable = state.isEditable &&
+                effectiveSoftwareKeyboardMode != SettingsManager.SoftwareKeyboardMode.FORCE_VIRTUAL &&
+                SoftwareKeypadPolicy.autoKeypadFor(state.inputType) != SoftwareKeypad.FULL,
+            // Android's request stays as sent; the policy decides what the surfaces show.
+            imeSwitcherShown = ImeSwitcherPolicy.showOnSurfaces(
+                androidRequested = imeSwitcherRequested,
+                preferInBar = SettingsManager.getImeSwitcherInBar(this),
+                surfacesBlocked = plektraSurfacesBlocked
+            ),
+            // Legacy flag for backward compatibility
+            shouldDisableSmartFeatures = shouldDisableSmartFeatures
+        )
+        updateSystemStatusModifierIcon(snapshot, effectiveSoftwareKeyboardMode)
+        // Show the armed modifier beside the text cursor
+        // Never in restricted fields (passwords and the like): the badge would reveal the Shift state of
+        // what is being typed to anything that can see the screen.
+        // A surface veto also covers the badge: it is Plektra UI drawn over the app.
+        val caretBadgeAllowed = SettingsManager.getCaretModifierBadgeEnabled(this) &&
+            !plektraSurfacesBlocked &&
+            !inputContextState.shouldDisableSuggestions &&
+            caretBadgeController.canDrawOverlays()
+        caretBadgeController.onSnapshot(snapshot, caretBadgeAllowed)
+        val caretBadgeNeedsCaret = caretBadgeController.hasItems
+        if (caretBadgeNeedsCaret != caretBadgeMonitoring) {
+            caretBadgeMonitoring = caretBadgeNeedsCaret
+            cursorUpdatesAccepted = false
+            cursorUpdateAttempts = 0
+            syncCursorAnchorMonitoring()
+        } else if (caretBadgeNeedsCaret) {
+            retryCursorAnchorMonitoringIfNeeded()
+        }
+        val modifierIndicators = SettingsManager.getModifierIndicators(this)
+        // Passa anche la mappa emoji quando SYM è attivo (solo pagina 1)
+        val emojiMapText = symLayoutController.emojiMapText()
+        // Passa le mappature SYM per la griglia emoji/caratteri
+        val symMappings = symLayoutController.currentSymMappings(
+            capsLockEnabled || shiftPhysicallyPressed || shiftOneShot
+        )?.toMap()
+        // Passa l'inputConnection per rendere i pulsanti clickabili
+        val inputConnection = otherInputConnection()
+        val unchangedRenderedState =
+            snapshot == lastRenderedStatusSnapshot &&
+                emojiMapText == lastRenderedEmojiMapText &&
+                symMappings == lastRenderedSymMappings &&
+                inputConnection === lastRenderedStatusInputConnection &&
+                slimModeActive == lastRenderedSlimModeActive &&
+                effectiveSoftwareKeyboardMode == lastRenderedSoftwareKeyboardMode &&
+                modifierIndicators == lastRenderedModifierIndicators
+        if (!unchangedRenderedState) {
+            val updateBarsStart = ImePerfLogger.mark()
+            candidatesBarController.updateStatusBars(snapshot, emojiMapText, inputConnection, symMappings)
+            updateBarsMs = ImePerfLogger.elapsedMs(updateBarsStart)
+            lastRenderedStatusSnapshot = snapshot
+            lastRenderedEmojiMapText = emojiMapText
+            lastRenderedSymMappings = symMappings
+            lastRenderedStatusInputConnection = inputConnection
+            lastRenderedSlimModeActive = slimModeActive
+            lastRenderedSoftwareKeyboardMode = effectiveSoftwareKeyboardMode
+            lastRenderedModifierIndicators = modifierIndicators
+        }
+        ImePerfLogger.logDuration(
+            label = "updateStatusBarText",
+            startNanos = totalStart,
+            thresholdMs = 16L,
+            details = "variation=${variationMs}ms suggestions=${suggestionsMs}ms updateBars=${updateBarsMs}ms"
+        )
+    }
+
+    private fun buildSoftwareSymPreviewProjection(
+        modifierSnapshot: rocks.pkb.plektra.core.ModifierStateController.Snapshot
+    ): SoftwareKeyboardSymLabels.Projection {
+        val shiftActive = modifierSnapshot.capsLockEnabled ||
+            modifierSnapshot.shiftPhysicallyPressed ||
+            modifierSnapshot.shiftOneShot
+        val mappings = symLayoutController.previewNextSoftwareSymPageMappings(shiftActive)
+        if (mappings.isEmpty()) {
+            return SoftwareKeyboardSymLabels.Projection(emptyMap(), emptyMap())
+        }
+        return SoftwareKeyboardSymLabels.project(
+            page = symLayoutController.nextSoftwareTextSymPage(),
+            rows = SoftwareKeyboardLayoutTemplates.rowTemplateFor(
+                activeKeyboardLayoutName,
+                softwareKeyboardLayoutStyle()
+            ),
+            symMappings = mappings,
+            layoutName = activeKeyboardLayoutName
+        )
+    }
+
+    private fun softwareKeyboardLayoutStyle(): AospKeyboardView.SoftwareLayoutStyle =
+        when (SettingsManager.getSoftwareKeyboardLayoutStyle(this)) {
+            SettingsManager.SoftwareKeyboardLayoutStyle.COMPACT -> AospKeyboardView.SoftwareLayoutStyle.COMPACT
+            SettingsManager.SoftwareKeyboardLayoutStyle.EXTENDED_ISO -> AospKeyboardView.SoftwareLayoutStyle.EXTENDED_ISO
+            SettingsManager.SoftwareKeyboardLayoutStyle.FULL_ANSI -> AospKeyboardView.SoftwareLayoutStyle.FULL_ANSI
+            SettingsManager.SoftwareKeyboardLayoutStyle.FULL_ISO -> AospKeyboardView.SoftwareLayoutStyle.FULL_ISO
+        }
+
+    private fun shouldShowSoftwareCtrlPreview(
+        modifierSnapshot: rocks.pkb.plektra.core.ModifierStateController.Snapshot
+    ): Boolean {
+        return when {
+            modifierSnapshot.ctrlLatchActive -> true
+            modifierSnapshot.ctrlOneShot -> true
+            modifierSnapshot.ctrlPhysicallyPressed -> SettingsManager.getNavModeCtrlHoldEnabled(this)
+            else -> false
+        }
+    }
+
+    private fun buildSoftwareCtrlPreviewLabels(
+        modifierSnapshot: rocks.pkb.plektra.core.ModifierStateController.Snapshot
+    ): CtrlPreviewLabels {
+        if (!shouldShowSoftwareCtrlPreview(modifierSnapshot)) return CtrlPreviewLabels.EMPTY
+        return CtrlPreviewLabels.build(SOFTWARE_PREVIEW_KEY_CODES, { keyCode ->
+            ctrlKeyMap[resolveSoftwareCtrlPreviewShortcutKeyCode(keyCode, modifierSnapshot)]
+        }, ::softwareCtrlPreviewLabel)
+    }
+
+    private fun buildSoftwareCtrlPreviewIconRes(
+        modifierSnapshot: rocks.pkb.plektra.core.ModifierStateController.Snapshot
+    ): Map<Int, Int> {
+        if (!shouldShowSoftwareCtrlPreview(modifierSnapshot)) {
+            return emptyMap()
+        }
+        return SOFTWARE_PREVIEW_KEY_CODES.mapNotNull { keyCode ->
+            val shortcutKeyCode = resolveSoftwareCtrlPreviewShortcutKeyCode(keyCode, modifierSnapshot)
+            val mapping = ctrlKeyMap[shortcutKeyCode] ?: return@mapNotNull null
+            val iconRes = softwareCtrlPreviewIconRes(mapping) ?: return@mapNotNull null
+            keyCode to iconRes
+        }.toMap()
+    }
+
+    private fun shouldShowSoftwareAltPreview(
+        modifierSnapshot: rocks.pkb.plektra.core.ModifierStateController.Snapshot
+    ): Boolean =
+        modifierSnapshot.altLatchActive ||
+            modifierSnapshot.altOneShot ||
+            modifierSnapshot.altPhysicallyPressed
+
+    private fun buildSoftwareAltPreviewLabels(
+        modifierSnapshot: rocks.pkb.plektra.core.ModifierStateController.Snapshot
+    ): Map<Int, String> {
+        if (!shouldShowSoftwareAltPreview(modifierSnapshot)) {
+            return emptyMap()
+        }
+        val altMappings = AltModifierMappingResolver.resolve(assets, this)
+        return SOFTWARE_PREVIEW_KEY_CODES.mapNotNull { keyCode ->
+            val label = altMappings[keyCode]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            keyCode to label
+        }.toMap()
+    }
+
+    private fun resolveSoftwareCtrlPreviewShortcutKeyCode(
+        keyCode: Int,
+        modifierSnapshot: rocks.pkb.plektra.core.ModifierStateController.Snapshot
+    ): Int {
+        val usesPhysicalNavGrid = modifierSnapshot.ctrlLatchFromNavMode ||
+            (modifierSnapshot.ctrlPhysicallyPressed && SettingsManager.getNavModeCtrlHoldEnabled(this))
+        if (usesPhysicalNavGrid) {
+            return keyCode
+        }
+        if (!SettingsManager.getLayoutAwareCtrlShortcutsEnabled(this)) {
+            return keyCode
+        }
+        val mappedChar = LayoutMappingRepository.getCharacter(keyCode, isShift = false)
+            ?.lowercaseChar()
+            ?: return keyCode
+        return if (mappedChar in 'a'..'z') {
+            KeyEvent.KEYCODE_A + (mappedChar - 'a')
+        } else {
+            keyCode
+        }
+    }
+
+    private fun softwareCtrlPreviewLabel(mapping: KeyMappingLoader.CtrlMapping): String? {
+        return when (mapping.type) {
+            "keycode" -> when (mapping.value) {
+                "DPAD_UP" -> "↑"
+                "DPAD_DOWN" -> "↓"
+                "DPAD_LEFT" -> "←"
+                "DPAD_RIGHT" -> "→"
+                "DPAD_CENTER" -> "OK"
+                "MOVE_HOME" -> "Home"
+                "MOVE_END" -> "End"
+                "PAGE_UP" -> "PgUp"
+                "PAGE_DOWN" -> "PgDn"
+                "ESCAPE" -> "Esc"
+                "TAB" -> "Tab"
+                "FORWARD_DEL" -> "Del"
+                else -> mapping.value.removePrefix("KEYCODE_")
+            }
+            "action" -> when (mapping.value) {
+                "copy" -> "Copy"
+                "paste" -> "Paste"
+                "cut" -> "Cut"
+                "undo" -> "Undo"
+                "select_all" -> "All"
+                "expand_selection_left" -> "Sel ←"
+                "expand_selection_right" -> "Sel →"
+                "move_word_left" -> "← word"
+                "move_word_right" -> "word →"
+                "expand_selection_word_left" -> "Sel word ←"
+                "expand_selection_word_right" -> "Sel word →"
+                "page_start" -> "Start"
+                "page_end" -> "End"
+                "toggle_minimal_ui" -> "Mini"
+                "media_play_pause" -> "Play"
+                "media_previous" -> "Prev"
+                "media_next" -> "Next"
+                else -> mapping.value
+            }
+            "command" -> mapping.value.substringAfterLast('.').replace('_', ' ').takeIf { it.isNotBlank() }
+            "native_ctrl" -> "Ctrl"
+            "none" -> null
+            else -> null
+        }
+    }
+
+    private fun softwareCtrlPreviewIconRes(mapping: KeyMappingLoader.CtrlMapping): Int? {
+        return when (mapping.type) {
+            "keycode" -> when (mapping.value) {
+                "DPAD_UP" -> R.drawable.keyboard_arrow_up_24
+                "DPAD_DOWN" -> R.drawable.keyboard_arrow_down_24
+                "DPAD_LEFT" -> R.drawable.keyboard_arrow_left_24
+                "DPAD_RIGHT" -> R.drawable.keyboard_arrow_right_24
+                "TAB" -> R.drawable.keyboard_tab_24
+                "MOVE_HOME" -> R.drawable.first_page_24
+                "MOVE_END" -> R.drawable.last_page_24
+                "PAGE_UP" -> R.drawable.keyboard_double_arrow_up_24
+                "PAGE_DOWN" -> R.drawable.keyboard_double_arrow_down_24
+                "ESCAPE" -> R.drawable.close_24
+                "FORWARD_DEL" -> R.drawable.delete_24
+                else -> null
+            }
+            "action" -> when (mapping.value) {
+                "copy" -> R.drawable.content_copy_24
+                "paste" -> R.drawable.content_paste_24
+                "cut" -> R.drawable.content_cut_24
+                "undo" -> R.drawable.undo_24
+                "select_all" -> R.drawable.select_all_24
+                "expand_selection_left" -> R.drawable.text_select_move_back_character_filled_24
+                "expand_selection_right" -> R.drawable.text_select_move_forward_character_filled_24
+                "move_word_left" -> R.drawable.text_select_move_back_word_24
+                "move_word_right" -> R.drawable.text_select_move_forward_word_24
+                "expand_selection_word_left" -> R.drawable.text_select_move_back_word_filled_24
+                "expand_selection_word_right" -> R.drawable.text_select_move_forward_word_filled_24
+                "page_start" -> R.drawable.first_page_24
+                "page_end" -> R.drawable.last_page_24
+                "toggle_minimal_ui" -> if (SettingsManager.getSlimModeActive(this)) {
+                    R.drawable.expand_content_24
+                } else {
+                    R.drawable.collapse_content_24
+                }
+                "media_play_pause" -> R.drawable.play_pause_24
+                "media_previous" -> R.drawable.skip_previous_24
+                "media_next" -> R.drawable.skip_next_24
+                else -> null
+            }
+            "command" -> when (mapping.value) {
+                "plektra.toggle_software_keyboard_mode" -> R.drawable.expansion_panels_24
+                else -> null
+            }
+            else -> null
+        }
+    }
+    
+    /**
+     * Disattiva le variazioni.
+     */
+    private fun deactivateVariations() {
+        if (::variationStateController.isInitialized) {
+            variationStateController.clear()
+        }
+    }
+    
+
+    private fun endSwitchEditor() {
+        prefixless.clear()
+        snippetTap = null
+        switchEditorActive = false
+        languageSwitch.editorChanged()
+        if (languageSwitch.enabled && ::candidatesBarController.isInitialized) {
+            candidatesBarController.cancelSoftwareKeyboardTouchState()
+        }
+    }
+
+    override fun onUnbindInput() {
+        endPrivacySession()
+        endSwitchEditor()
+        resetTrackpadSession()
+        interruptSpeechForEdit()
+        if (::alternateCharacterManager.isInitialized) alternateCharacterManager.resetTransientState()
+        if (::textExpansionController.isInitialized) textExpansionController.clear()
+        cancelPendingSelectionDrivenUiWork()
+        hangul.finish(currentInputConnection)
+        hangul.reset()
+        boundaryConnection = null
+        disableSmoothCaretExperiment()
+        pendingKeyboardSurfaceTransition?.let(uiHandler::removeCallbacks)
+        pendingKeyboardSurfaceTransition = null
+        isInputViewActive = false
+        if (::keyboardVisibilityController.isInitialized) keyboardVisibilityController.onInputUnbound()
+        traceImeVisibility("onUnbindInput")
+        super.onUnbindInput()
+    }
+
+    override fun onBindInput() {
+        super.onBindInput()
+        traceImeVisibility("onBindInput")
+    }
+
+    private fun isQuickLauncherTarget(info: EditorInfo? = currentInputEditorInfo): Boolean {
+        val targetPackage = info?.packageName ?: currentPackageName
+        return QuickLauncherSession.isQuickLauncherTarget(packageName, targetPackage)
+    }
+
+    private fun suspendNavModeForQuickLauncherIfNeeded() {
+        if (navModeController.isNavModeActive() || (ctrlLatchFromNavMode && ctrlLatchActive)) {
+            navModeSuspendedForQuickLauncher = true
+            navModeController.exitNavMode()
+        }
+    }
+
+    private fun restoreNavModeAfterQuickLauncherIfNeeded(enteringEditableField: Boolean) {
+        if (!navModeSuspendedForQuickLauncher) return
+        navModeSuspendedForQuickLauncher = false
+        if (enteringEditableField) {
+            navModeWasActiveBeforeEditableField = true
+        } else {
+            navModeController.enterNavMode()
+        }
+    }
+
+    override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
+        endPrivacySession()
+        prefixless.clear()
+        languageSwitch.editorChanged()
+        snippetTap = null
+        switchEditorActive = info != null
+        resetTrackpadSession()
+        if (hangulStyle || languageSwitch.enabled) candidatesBarController.cancelSoftwareKeyboardTouchState()
+        alternateCharacterManager.resetTransientState()
+        hangul.startInput(currentInputConnection, restarting)
+        softwareHangulUsed = false
+        boundaryConnection = null
+        // Runs a pending handoff before this input starts, also after a missed ACTION_USER_UNLOCKED.
+        DirectBootStorage.completeUnlock(this)
+        lastEditorSelectionStart = info?.initialSelStart ?: -1
+        lastEditorSelectionEnd = info?.initialSelEnd ?: -1
+        prefixless.onSelectionChanged(lastEditorSelectionStart, lastEditorSelectionEnd)
+        pendingEmojiSearchCommitCursors.clear()
+        // Tied to the editor, not to the on-screen keyboard: hardware-only typing is traced too.
+        TouchTraceHub.editorAllowsTrace = info?.packageName == packageName &&
+            TouchTraceHub.editorRequestsTrace(info?.privateImeOptions)
+        pendingKeyboardSurfaceTransition?.let(uiHandler::removeCallbacks)
+        pendingKeyboardSurfaceTransition = null
+        if (!restarting) TextSelectionHelper.clearSelectionAnchor()
+        // Even a reused connection can now refer to a different field or privacy policy.
+        val restartedPreview = restarting && speechConnection !== currentInputConnection &&
+            (speechRecognitionManager?.isComposingPartialText == true || liveSpeechEditor?.composing == true)
+        cancelSpeechRecognition()
+        if (restartedPreview) {
+            // Like a restarted Hangul span, a preview can survive a wrapper change.
+            // Never replay its text or delete anything through the replacement connection.
+            try {
+                currentInputConnection?.finishComposingText()
+            } catch (_: RuntimeException) {
+                // The editor may already be disconnected.
+            }
+        }
+        textInputController.resetDoubleSpace()
+        super.onStartInput(info, restarting)
+        applyRestoredLayoutIfIdle()
+        if (::textExpansionController.isInitialized) textExpansionController.clear()
+        if (
+            !restarting ||
+            !SettingsManager.getAutoCapitalizeRespectManualShiftOff(this)
+        ) {
+            // A manual Shift-off suppresses auto-cap only for the current field session.
+            // Text context alone cannot identify a field: every empty editor looks like "|".
+            clearAutoCapSuppression()
+        }
+        DeferredPunctuationSpaceTracker.startField(info)
+        bounceKeyFilter.reset()
+        clicksPowerShiftTapFilter.reset()
+        accidentalKeyPressFilter.reset()
+        cancelPendingSelectionDrivenUiWork()
+        invalidateRenderedStatusSnapshot()
+        editorHasActiveSelection = false
+        
+        currentPackageName = info?.packageName
+        if (!restarting) forgetTextFieldAppWhenAnotherStarts(info)
+        
+        // Reset clipboard overlay when starting new input
+
+        updateInputContextState(info, reconnect = true)
+        bindPrivacySession()
+        updateDebugImeContextSnapshot(info)
+        beginCursorAnchorMonitoring()
+        uiHandler.post { refreshSmoothCaretExperiment() }
+        val state = inputContextState
+        val isEditable = state.isEditable
+        val isReallyEditable = state.isReallyEditable
+        isInputViewActive = isEditable
+        softwareKeypadSession.onFieldStarted(state.inputType, restarting)
+        if (!restarting) hardwareKeypadAutoOpen.settle()
+        keyboardVisibilityController.onInputStarted(restarting)
+        if (!keyboardVisibilityController.allowsSurface()) {
+            keyboardVisibilityController.onKeyboardBarConfigurationChanged()
+        }
+        traceImeVisibility("onStartInput restarting=$restarting")
+        
+        if (restarting) {
+            enforceSmartFeatureDisabledState()
+        }
+        
+        if (info != null && isEditable && info.inputType == state.inputType) {
+            // Keep the strict live comparison, including changes *to* this bit after startup.
+            val imeType = state.inputType or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            if (imeType != state.inputType) {
+                info.inputType = imeType
+                inputContextState = state.copy(inputType = imeType)
+            }
+        }
+        
+        if (isEditable && isReallyEditable && !restarting && isInputViewActive) {
+            val respectAppVisibility = SettingsManager.getAutoShowRespectAppVisibility(this)
+            val shouldShowSurface = keyboardVisibilityController.shouldShowSurfaceOnInputStart(
+                autoShowKeyboardEnabled = SettingsManager.getAutoShowKeyboard(this),
+                respectAppVisibility = respectAppVisibility
+            )
+            // A blocked surface opens no keypad and leaves no decision waiting for a later unblock.
+            val autoOpenKeypad = keyboardVisibilityController.allowsSurface() &&
+                SettingsManager.resolveEffectiveSoftwareKeyboardMode(this) !=
+                SettingsManager.SoftwareKeyboardMode.FORCE_VIRTUAL &&
+                SoftwareKeypadPolicy.shouldAutoOpenOnHardware(
+                    state.inputType,
+                    SettingsManager.getHardwareKeypadAutoOpen(this)
+                )
+            when {
+                // Search bars wait for typing: the first key, a tap or the app's own request shows it
+                searchBarWaitsForTyping(info) -> traceImeVisibility("search bar waits for typing")
+                // No own show while the decision is open: the next show request is the app's.
+                autoOpenKeypad && respectAppVisibility -> hardwareKeypadAutoOpen.begin()
+                autoOpenKeypad -> openKeypadForCurrentField()
+                shouldShowSurface -> ensureImeSurfaceVisible()
+            }
+        }
+        
+        val isQuickLauncher = isQuickLauncherTarget(info)
+        if (isQuickLauncher) {
+            suspendNavModeForQuickLauncherIfNeeded()
+            if (!restarting) {
+                resetModifierStates(preserveNavMode = false)
+            }
+        } else if (!restarting) {
+            val inputConnection = currentInputConnection
+            val hasValidInputConnection = inputConnection != null
+            val enteringReallyEditable = isReallyEditable && hasValidInputConnection
+            restoreNavModeAfterQuickLauncherIfNeeded(enteringEditableField = enteringReallyEditable)
+
+            if (ctrlLatchFromNavMode && ctrlLatchActive) {
+                if (enteringReallyEditable) {
+                    // Ricorda che nav mode era attivo prima di entrare nel campo di testo
+                    navModeWasActiveBeforeEditableField = true
+                    navModeController.exitNavMode()
+                    resetModifierStates(preserveNavMode = false)
+                }
+            } else if (isEditable || !ctrlLatchFromNavMode) {
+                resetModifierStates(preserveNavMode = false)
+            }
+        }
+
+        initializeInputContext(restarting)
+        suggestionController.onInputFinished()
+        suggestionController.onContextReset()
+
+        // Always reset shift one-shot when entering a field (both restarting and new field)
+        // Then let auto-cap logic decide if it should be enabled
+        modifierStateController.clearFieldCapsLockRequest()
+        if (isEditable) {
+            modifierStateController.consumeShiftOneShot()
+            
+            // Handle input field capitalization flags (CAP_CHARACTERS, CAP_WORDS, CAP_SENTENCES)
+            AutoCapitalizeHelper.handleInputFieldCapitalizationFlags(
+                context = this,
+                state = state,
+                inputConnection = currentInputConnection,
+                enableCapsLock = { modifierStateController.requestFieldCapsLock() },
+                enableShiftOneShot = { requestAutoCapShiftOneShot() },
+                onUpdateStatusBar = { updateStatusBarText() }
+            )
+            
+            AutoCapitalizeHelper.checkAutoCapitalizeOnRestart(
+                this,
+                currentInputConnection,
+                shouldDisableAutoCapitalize,
+                enableShift = { requestAutoCapShiftOneShot() },
+                disableShift = { modifierStateController.clearAutomaticShiftOneShot() },
+                onUpdateStatusBar = { updateStatusBarText() },
+                inputContextState = state
+            )
+        }
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        hangulTaps.interrupt()
+        super.onStartInputView(info, restarting)
+        beginCursorAnchorMonitoring()
+        if (::textExpansionController.isInitialized) textExpansionController.clear()
+        attachTrackpadDecorViewMotionHook("onStartInputView")
+
+        val previousState = inputContextState
+        updateInputContextState(info)
+        if (previousState != inputContextState || editorSession?.current() != true) {
+            endPrivacySession()
+            cancelSpeechRecognition()
+            bindPrivacySession()
+        }
+        updateDebugImeContextSnapshot(info)
+        isInputViewActive = inputContextState.isEditable
+        traceImeVisibility("onStartInputView restarting=$restarting")
+        initializeInputContext(restarting)
+        suggestionController.onInputFinished()
+        suggestionController.onContextReset()
+        
+        // Read word at cursor immediately when entering a populated text field
+        if (!inputContextState.shouldDisableSuggestions) {
+            suggestionController.readInitialContext(currentInputConnection)
+        }
+
+        val isEditable = inputContextState.isEditable
+        val state = inputContextState
+        
+        // Always reset shift one-shot when entering a field (both restarting and new field)
+        // Then let auto-cap logic decide if it should be enabled
+        modifierStateController.clearFieldCapsLockRequest()
+        if (isEditable) {
+            modifierStateController.consumeShiftOneShot()
+            
+            // Handle input field capitalization flags (CAP_CHARACTERS, CAP_WORDS, CAP_SENTENCES)
+            AutoCapitalizeHelper.handleInputFieldCapitalizationFlags(
+                context = this,
+                state = state,
+                inputConnection = currentInputConnection,
+                enableCapsLock = { modifierStateController.requestFieldCapsLock() },
+                enableShiftOneShot = { requestAutoCapShiftOneShot() },
+                onUpdateStatusBar = { updateStatusBarText() }
+            )
+            
+            AutoCapitalizeHelper.checkAutoCapitalizeOnRestart(
+                this,
+                currentInputConnection,
+                shouldDisableAutoCapitalize,
+                enableShift = { requestAutoCapShiftOneShot() },
+                disableShift = { modifierStateController.clearAutomaticShiftOneShot() },
+                onUpdateStatusBar = { updateStatusBarText() },
+                inputContextState = state
+            )
+        }
+
+        // A restart can reuse a visible view without another onWindowShown. Rebind its
+        // listener to this editor even if the labels and modifier state did not change.
+        if (hangulStyle && restarting) updateStatusBarText()
+
+        // Check if trackpad gestures should be started
+        if (::trackpadGestureDetector.isInitialized) {
+            val gesturesEnabled = SettingsManager.getTrackpadGesturesEnabled(this)
+            if (shouldStartShizukuTrackpadDetector() && !trackpadGestureDetector.isRunning()) {
+                val shizukuRunning = try { Shizuku.pingBinder() } catch (e: Exception) { false }
+                val shizukuAuthorized = try { 
+                    Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED 
+                } catch (e: Exception) { false }
+                
+                if (shizukuRunning && shizukuAuthorized) {
+                    Log.d(TRACKPAD_DEBUG_TAG, "onStartInputView: Gestures enabled and Shizuku ready, starting detector...")
+                    trackpadGestureDetector.start()
+                } else {
+                    Log.d(TRACKPAD_DEBUG_TAG, "onStartInputView: Gestures enabled but Shizuku not ready (running=$shizukuRunning, authorized=$shizukuAuthorized)")
+                }
+            } else if (!shouldStartShizukuTrackpadDetector() && trackpadGestureDetector.isRunning()) {
+                Log.d(TRACKPAD_DEBUG_TAG, "onStartInputView: stopping Shizuku detector for non-Shizuku provider")
+                trackpadGestureDetector.stop()
+            } else if (gesturesEnabled && trackpadGestureDetector.isRunning()) {
+                Log.d(TRACKPAD_DEBUG_TAG, "onStartInputView: Gestures enabled and detector already running, skipping")
+            }
+        }
+    }
+
+    override fun onFinishInput() {
+        endPrivacySession()
+        endSwitchEditor()
+        resetTrackpadSession()
+        hangul.reset() // super finishes the editor's composing span
+        boundaryConnection = null
+        TouchTraceHub.editorAllowsTrace = false
+        cancelSpeechRecognition()
+        disableSmoothCaretExperiment()
+        pendingKeyboardSurfaceTransition?.let(uiHandler::removeCallbacks)
+        pendingKeyboardSurfaceTransition = null
+        super.onFinishInput()
+        caretBadgeController.onEditorGone()
+        if (::textExpansionController.isInitialized) textExpansionController.clear()
+        keyboardVisibilityController.cancelPendingSurfaceTransition()
+        hardwareKeypadAutoOpen.settle()
+        endTemporaryKeypad()
+        softwareKeypadSession.onFieldFinished()
+        accidentalKeyPressFilter.reset()
+        isInputViewActive = false
+        if (::suggestionController.isInitialized) suggestionController.onInputFinished()
+        if (::candidatesBarController.isInitialized) {
+            candidatesBarController.resetSuggestionActionMode()
+        }
+        inputContextState = InputContextState.EMPTY
+        refreshPasswordLayout()
+        multiTapController.cancelAll()
+        disableEmojiSearchInputCapture()
+        val enteringQuickLauncher = QuickLauncherSession.isForeground()
+        if (enteringQuickLauncher) {
+            suspendNavModeForQuickLauncherIfNeeded()
+            resetModifierStates(preserveNavMode = false)
+        } else {
+            resetModifierStates(preserveNavMode = true)
+            restoreNavModeAfterQuickLauncherIfNeeded(enteringEditableField = false)
+            // Se nav mode era attivo prima di entrare nel campo di testo, riattivalo ora
+            if (navModeWasActiveBeforeEditableField) {
+                navModeController.enterNavMode()
+                navModeWasActiveBeforeEditableField = false
+            }
+        }
+        if (!navModeController.isNavModeActive()) {
+            hideStatusIcon()
+            lastSystemStatusIconResId = null
+        }
+    }
+    
+    override fun onFinishInputView(finishingInput: Boolean) {
+        if (finishingInput || !keyboardVisibilityController.isRebindingCurrentEditor()) multiTapController.finalizeCycle()
+        if (finishingInput) {
+            endPrivacySession()
+            cancelSpeechRecognition()
+        } else if (!keyboardVisibilityController.isRebindingCurrentEditor()) {
+            commandPress.editorChanged()
+            releaseTransientModifiers()
+            editorSession?.suggestion = null
+            interruptSpeechForEdit()
+        }
+        languageSwitch.interrupt()
+        hangulTaps.interrupt()
+        if (finishingInput || !keyboardVisibilityController.isRebindingCurrentEditor()) {
+            resetTrackpadSession()
+            hangul.reset()
+            alternateCharacterManager.resetTransientState()
+            super.onFinishInputView(finishingInput)
+        }
+        caretBadgeController.onEditorGone()
+        if (::textExpansionController.isInitialized) textExpansionController.clear()
+        // Finishing a view does not finish the editor session (Back and backend transitions).
+        isInputViewActive = !finishingInput && inputContextState.isEditable
+        traceImeVisibility("onFinishInputView finishing=$finishingInput")
+        if (::candidatesBarController.isInitialized) {
+            candidatesBarController.resetSuggestionActionMode()
+        }
+        // Retention cleanup continues while the IME service lives, including on the lock screen.
+        if (finishingInput) {
+            multiTapController.cancelAll()
+            val enteringQuickLauncher = QuickLauncherSession.isForeground()
+            if (enteringQuickLauncher) {
+                suspendNavModeForQuickLauncherIfNeeded()
+            }
+            resetModifierStates(preserveNavMode = !enteringQuickLauncher)
+            suggestionController.onContextReset()
+            if (!navModeController.isNavModeActive()) {
+                hideStatusIcon()
+                lastSystemStatusIconResId = null
+            }
+        }
+    }
+
+    private fun updateDebugImeContextSnapshot(info: EditorInfo?) {
+        // Only the field type is exported. Avoid resolving the editor, subtype and
+        // layout solely for a diagnostic snapshot.
+        DebugCaptureStore.updateImeContext(inputType = info?.inputType)
+    }
+
+    override fun onWindowShown() {
+        hangulTaps.interrupt()
+        super.onWindowShown()
+        applyImeCaptionBarVisibility()
+        keyboardVisibilityController.onImeWindowVisibilityChanged(shown = true)
+        updateStatusBarText()
+        attachTrackpadDecorViewMotionHook("onWindowShown")
+    }
+
+    /**
+     * API 36+: while Plektra hides the IME caption bar, Android hands its IME switcher button to
+     * the IME. [ImeSwitcherPolicy] then shows it on every surface Plektra shows; a surface the
+     * per-app or global hardware-only setting blocks stays hidden. Older versions never call this; it calls no newer API.
+     */
+    override fun onCustomImeSwitcherButtonRequestedVisible(visible: Boolean) {
+        if (imeSwitcherRequested == visible) return
+        imeSwitcherRequested = visible
+        // Android may call this before onCreate; the first status update then reads the request.
+        if (!serviceCreated) return
+        invalidateRenderedStatusSnapshot()
+        updateStatusBarText()
+    }
+
+    /**
+     * Applies the caption bar choice to the IME window. The current caption bar state is known
+     * only once the decor is attached; before that the choice is applied again on attach.
+     */
+    private fun applyImeCaptionBarVisibility() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        val imeWindow = window?.window ?: return
+        val decor = imeWindow.peekDecorView()
+        val captionBarVisible = ImeCaptionBarController.captionBarVisible(decor)
+        val waiting = imeCaptionBarController.update(
+            imeWindow.insetsController,
+            SettingsManager.getHideImeCaptionBar(this),
+            captionBarVisible
+        )
+        // Without a decor, onWindowShown applies the choice again.
+        if (waiting && decor != null && !decor.isAttachedToWindow && imeCaptionBarRetryDecor !== decor) {
+            imeCaptionBarRetryDecor = decor
+            decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    if (imeCaptionBarRetryDecor === v) imeCaptionBarRetryDecor = null
+                    applyImeCaptionBarVisibility()
+                }
+
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
+        }
+    }
+
+    private fun shouldStartShizukuTrackpadDetector(): Boolean {
+        return SettingsManager.getTrackpadGesturesEnabled(this) &&
+            SettingsManager.getTrackpadProvider(this) == SettingsManager.TRACKPAD_PROVIDER_SHIZUKU
+    }
+
+    private fun isNativeImeTrackpadProviderActive(): Boolean {
+        return SettingsManager.getTrackpadGesturesEnabled(this) &&
+            SettingsManager.getTrackpadProvider(this) == SettingsManager.TRACKPAD_PROVIDER_NATIVE_IME
+    }
+
+    private fun attachTrackpadDecorViewMotionHook(reason: String) {
+        val decorView = window?.window?.decorView
+        if (decorView == null) {
+            Log.d(TRACKPAD_DEBUG_TAG, "DecorView hook skipped[$reason]: no IME decorView")
+            return
+        }
+
+        if (trackpadDecorMotionView === decorView) {
+            decorView.isFocusableInTouchMode = true
+            decorView.requestFocus()
+            Log.d(TRACKPAD_DEBUG_TAG, "DecorView hook refreshed[$reason]: view=${decorView.javaClass.simpleName}")
+            return
+        }
+
+        trackpadDecorMotionView?.setOnGenericMotionListener(null)
+        trackpadDecorMotionView = decorView
+        decorView.isFocusableInTouchMode = true
+        decorView.requestFocus()
+        decorView.setOnGenericMotionListener { _, event ->
+            handleNativeImeTrackpadMotion(event, origin = "ime_decor")
+        }
+        Log.d(
+            TRACKPAD_DEBUG_TAG,
+            "DecorView hook attached[$reason]: view=${decorView.javaClass.simpleName}, focused=${decorView.isFocused}"
+        )
+    }
+    
+    /**
+     * Registers additional subtypes (custom input styles) with the system.
+     * Called on startup and when custom input styles are modified.
+     */
+    private fun registerAdditionalSubtypes() {
+        try {
+            val imm = getSystemService(InputMethodManager::class.java)
+            
+            // Find the actual IME in the system list to get the correct ID format
+            val inputMethodInfo = imm.getInputMethodList().firstOrNull { info ->
+                info.packageName == packageName && 
+                info.serviceName == PhysicalKeyboardInputMethodService::class.java.name
+            }
+            
+            val prefString = SettingsManager.getCustomInputStyles(this)
+            
+            val subtypes = AdditionalSubtypeUtils.createAdditionalSubtypesArray(
+                prefString,
+                assets,
+                this
+            )
+            
+            if (subtypes.isNotEmpty() && inputMethodInfo != null) {
+                val imeId = inputMethodInfo.id
+                // Note: setAdditionalInputMethodSubtypes is deprecated but still works on most Android versions
+                // The subtypes will appear in the IME picker but may need to be enabled manually by the user
+                setAdditionalInputMethodSubtypesCompat(imm, imeId, subtypes)
+                Log.d(TAG, "Successfully called setAdditionalInputMethodSubtypes with ${subtypes.size} subtypes")
+                
+                // Send broadcast to notify system of IME subtype changes (if supported)
+                try {
+                    val intent = Intent("android.view.InputMethod.SUBTYPE_CHANGED").apply {
+                        setPackage("android")
+                        putExtra("imeId", imeId)
+                    }
+                    sendBroadcast(intent)
+                    Log.d(TAG, "Sent SUBTYPE_CHANGED broadcast")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not send SUBTYPE_CHANGED broadcast")
+                }
+                
+                // Try to explicitly enable the additional subtypes after a delay
+                // This ensures the system has processed the registration first
+                Handler(Looper.getMainLooper()).postDelayed({
+                    try {
+                        // Re-fetch InputMethodInfo to get updated subtype list
+                        val updatedInfo = imm.getInputMethodList().firstOrNull { 
+                            it.packageName == packageName && 
+                            it.serviceName == PhysicalKeyboardInputMethodService::class.java.name
+                        }
+                        
+                        if (updatedInfo != null) {
+                            // Get all subtypes from InputMethodInfo (including base from method.xml and additional)
+                            val allSubtypes = mutableListOf<android.view.inputmethod.InputMethodSubtype>()
+                            for (i in 0 until updatedInfo.subtypeCount) {
+                                allSubtypes.add(updatedInfo.getSubtypeAt(i))
+                            }
+                            
+                            // Get current system locales to filter out removed ones
+                            val currentSystemLocales = getSystemEnabledLocales()
+                            val systemLanguageCodes = currentSystemLocales.map { locale ->
+                                locale.split("_").first().lowercase()
+                            }.toSet()
+                            
+                            // Filter ALL subtypes (base + additional) to keep only visible, valid input styles.
+                            val validSubtypes = allSubtypes.filter { subtype ->
+                                AdditionalSubtypeUtils.shouldKeepSubtype(
+                                    this,
+                                    assets,
+                                    subtype,
+                                    currentSystemLocales,
+                                    systemLanguageCodes
+                                )
+                            }
+                            
+                            // Convert to hash codes for setExplicitlyEnabledInputMethodSubtypes
+                            val validEnabledHashCodes = validSubtypes.map { it.hashCode() }.toIntArray()
+                            
+                            // Always update enabled subtypes, even if empty (to disable removed ones)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                imm.setExplicitlyEnabledInputMethodSubtypes(
+                                    updatedInfo.id,
+                                    validEnabledHashCodes
+                                )
+                                val removedBase = allSubtypes.count { !AdditionalSubtypeUtils.isAdditionalSubtype(it) } -
+                                        validSubtypes.count { !AdditionalSubtypeUtils.isAdditionalSubtype(it) }
+                                val removedAdditional = subtypes.size - validSubtypes.count { AdditionalSubtypeUtils.isAdditionalSubtype(it) }
+                                Log.d(TAG, "Updated enabled subtypes: ${validEnabledHashCodes.size} valid (removed ${removedBase} base, ${removedAdditional} additional)")
+                            } else {
+                                Log.d(TAG, "Skipping explicit subtype enable: requires Android 14+")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Could not explicitly enable subtypes")
+                    }
+                }, 500) // Wait 500ms for system to process registration
+            } else {
+                // Even when there are no additional subtypes, we should still filter enabled subtypes
+                // to remove base subtypes corresponding to removed system locales
+                if (inputMethodInfo != null) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        try {
+                            val updatedInfo = imm.getInputMethodList().firstOrNull { 
+                                it.packageName == packageName && 
+                                it.serviceName == PhysicalKeyboardInputMethodService::class.java.name
+                            }
+                            
+                            if (updatedInfo != null) {
+                                // Get all subtypes from InputMethodInfo (base subtypes from method.xml)
+                                val allSubtypes = mutableListOf<android.view.inputmethod.InputMethodSubtype>()
+                                for (i in 0 until updatedInfo.subtypeCount) {
+                                    allSubtypes.add(updatedInfo.getSubtypeAt(i))
+                                }
+                                
+                                val currentSystemLocales = getSystemEnabledLocales()
+                                val systemLanguageCodes = currentSystemLocales.map { locale ->
+                                    locale.split("_").first().lowercase()
+                                }.toSet()
+                                
+                                // Filter to keep only visible subtypes with valid system locales.
+                                val validSubtypes = allSubtypes.filter { subtype ->
+                                    AdditionalSubtypeUtils.shouldKeepSubtype(
+                                        this,
+                                        assets,
+                                        subtype,
+                                        currentSystemLocales,
+                                        systemLanguageCodes
+                                    )
+                                }
+                                
+                                val validEnabledHashCodes = validSubtypes.map { it.hashCode() }.toIntArray()
+                                
+                                // Always update to disable removed subtypes
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    imm.setExplicitlyEnabledInputMethodSubtypes(
+                                        updatedInfo.id,
+                                        validEnabledHashCodes
+                                    )
+                                    Log.d(TAG, "Filtered base subtypes: kept ${validEnabledHashCodes.size}, removed ${allSubtypes.size - validSubtypes.size}")
+                                } else {
+                                    Log.d(TAG, "Skipping base subtype filter update: requires Android 14+")
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Could not filter enabled subtypes")
+                        }
+                    }, 500)
+                }
+                
+                if (subtypes.isEmpty()) {
+                    Log.d(TAG, "No subtypes to register")
+                } else {
+                    Log.w(TAG, "Cannot register subtypes: InputMethodInfo not found")
+                }
+            }
+            
+            // Refresh subtype caches if needed
+            refreshSubtypeCaches()
+        } catch (_: Exception) {
+            Log.e(TAG, "Error registering additional subtypes")
+        }
+    }
+    
+    /**
+     * Refreshes subtype caches after registration.
+     * This ensures getEnabledInputMethodSubtypeList reflects the new subtypes.
+     */
+    private fun refreshSubtypeCaches() {
+        try {
+            val imm = getSystemService(InputMethodManager::class.java)
+            // Force refresh by getting the enabled subtypes list
+            val inputMethodInfo = imm.getInputMethodList().firstOrNull { 
+                it.id == packageName + "/" + PhysicalKeyboardInputMethodService::class.java.name 
+            }
+            if (inputMethodInfo != null) {
+                val enabledSubtypes = imm.getEnabledInputMethodSubtypeList(inputMethodInfo, true)
+                Log.d(TAG, "Refreshed subtype caches, ${enabledSubtypes.size} enabled subtypes")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error refreshing subtype caches")
+        }
+    }
+    
+    /**
+     * Finds a subtype by locale.
+     */
+    private fun findSubtypeByLocale(locale: String): android.view.inputmethod.InputMethodSubtype? {
+        return try {
+            val imm = getSystemService(InputMethodManager::class.java)
+            val inputMethodInfo = imm.getInputMethodList().firstOrNull { 
+                it.id == packageName + "/" + PhysicalKeyboardInputMethodService::class.java.name 
+            }
+            if (inputMethodInfo != null) {
+                val enabledSubtypes = imm.getEnabledInputMethodSubtypeList(inputMethodInfo, true)
+                AdditionalSubtypeUtils.findSubtypeByLocale(enabledSubtypes.toTypedArray(), locale)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error finding subtype by locale")
+            null
+        }
+    }
+    
+    /**
+     * Finds a subtype by locale and keyboard layout set.
+     */
+    private fun findSubtypeByLocaleAndKeyboardLayoutSet(
+        locale: String,
+        layoutName: String
+    ): android.view.inputmethod.InputMethodSubtype? {
+        return try {
+            val imm = getSystemService(InputMethodManager::class.java)
+            val inputMethodInfo = imm.getInputMethodList().firstOrNull { 
+                it.id == packageName + "/" + PhysicalKeyboardInputMethodService::class.java.name 
+            }
+            if (inputMethodInfo != null) {
+                val enabledSubtypes = imm.getEnabledInputMethodSubtypeList(inputMethodInfo, true)
+                AdditionalSubtypeUtils.findSubtypeByLocaleAndKeyboardLayoutSet(
+                    enabledSubtypes.toTypedArray(),
+                    locale,
+                    layoutName
+                )
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error finding subtype by locale and layout")
+            null
+        }
+    }
+    
+    /**
+     * Gets the list of system-enabled locales.
+     * Returns locales in format "en_US", "it_IT", etc.
+     */
+    private fun getSystemEnabledLocales(): Set<String> {
+        val locales = mutableSetOf<String>()
+        try {
+            val config = resources.configuration
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                // Android N+ (API 24+)
+                val localeList = config.locales
+                for (i in 0 until localeList.size()) {
+                    val locale = localeList[i]
+                    val localeStr = formatLocaleStringForSystem(locale)
+                    if (localeStr.isNotEmpty()) {
+                        locales.add(localeStr)
+                    }
+                }
+            } else {
+                // Pre-Android N
+                @Suppress("DEPRECATION")
+                val locale = config.locale
+                val localeStr = formatLocaleStringForSystem(locale)
+                if (localeStr.isNotEmpty()) {
+                    locales.add(localeStr)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error getting system locales")
+        }
+        return locales
+    }
+    
+    /**
+     * Formats a Locale object to "en_US" format.
+     */
+    private fun formatLocaleStringForSystem(locale: Locale): String {
+        val language = locale.language
+        val country = locale.country
+        return if (country.isNotEmpty()) {
+            "${language}_$country"
+        } else {
+            language
+        }
+    }
+    
+    /**
+     * Gets the locale from an IME subtype.
+     * Falls back to the current subtype, then Italian if no subtype is available.
+     */
+    private fun getLocaleFromSubtype(subtypeOverride: InputMethodSubtype? = null): Locale {
+        val imm = getSystemService(InputMethodManager::class.java)
+        val subtype = subtypeOverride ?: imm.currentInputMethodSubtype
+        val localeString = subtype?.localeString() ?: "it-IT"
+        // A stale Android subtype must not activate another base dictionary.
+        if (AppLocaleManager.isFrench(localeString)) return Locale.ROOT
+        return try {
+            AdditionalSubtypeUtils.localeFromSubtypeString(localeString)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse locale from subtype")
+            Locale.ITALIAN
+        }
+    }
+
+    private fun showAddSubstitutionDialog(word: String) {
+        val replacement = word.trim()
+        if (replacement.isBlank()) return
+        val languageCode = getLocaleFromSubtype().language.ifBlank { return }
+        try {
+            val intent = Intent(this, AddSubstitutionActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(AddSubstitutionActivity.EXTRA_REPLACEMENT, replacement)
+                putExtra(AddSubstitutionActivity.EXTRA_LANGUAGE_CODE, languageCode)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to open add-substitution dialog")
+        }
+    }
+
+    private fun getAdditionalSuggestionLocalesForActiveInputStyle(): List<Locale> {
+        val imm = getSystemService(InputMethodManager::class.java)
+        val subtypeLocale = ordinaryLayout?.subtype?.localeString() ?: imm.currentInputMethodSubtype?.localeString()
+            ?: getLocaleFromSubtype().toLanguageTag()
+        return AutoCorrector.resolveActiveAdditionalSuggestionLocales(
+            context = this,
+            subtypeLocale = subtypeLocale,
+            layoutOverride = ordinaryLayout?.style
+        )
+    }
+    
+    /**
+     * Called when the user switches IME subtypes (languages).
+     * Reloads the dictionary for the new language and switches to the layout specified in the subtype or JSON mapping.
+     */
+    override fun onCurrentInputMethodSubtypeChanged(newSubtype: android.view.inputmethod.InputMethodSubtype) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype)
+        val confirmed = languageSwitch.callback(newSubtype) ?: return
+        applyConfirmedSelection(newSubtype, confirmed)
+    }
+
+    internal fun applyConfirmedSelection(newSubtype: InputMethodSubtype, custom: Boolean) {
+        languageSwitch.interrupt()
+        if (custom) {
+            cancelPendingSelectionDrivenUiWork()
+            multiTapController.finalizeCycle()
+            alternateCharacterManager.resetTransientState()
+            textInputController.resetDoubleSpace()
+            DeferredPunctuationSpaceTracker.clear()
+            AutoSpaceTracker.clear()
+            hangulTaps.reset()
+            clearAutoCapSuppression()
+            invalidateRenderedStatusSnapshot()
+        }
+        resetTrackpadSession()
+        hangul.finish(currentInputConnection)
+        interruptSpeechForEdit()
+        prefixless.verifyContinuation(prefixlessEditor())
+        val nextHangulStyle = HangulInputPolicy.supportsStyle(newSubtype)
+        candidatesBarController.cancelSoftwareKeyboardTouchState()
+        if (custom || hangulStyle != nextHangulStyle) {
+            boundaryConnection = null
+            // A tap belongs to the previous language. Keep actual holds and user locks,
+            // including the Ctrl lock that can be configured to survive Ctrl+Space.
+            modifierStateController.consumeShiftOneShot()
+            ctrlOneShot = false
+            altOneShot = false
+            modifierStateController.registerNonModifierKey()
+            lastShiftTapUpTime = 0L
+            lastAltTapUpTime = 0L
+            modifierStateBeforeHold = null
+        }
+        hangulStyle = nextHangulStyle
+        
+        val layoutToUse = resolveEditorLayout(newSubtype)
+        // Dictionaries load after unlock, for the subtype current at that time.
+        if (::suggestionController.isInitialized && !directBootLocked) {
+            val newLocale = getLocaleFromSubtype(newSubtype)
+            suggestionController.updateLocale(newLocale)
+            if (!inputContextState.shouldDisableSuggestions) {
+                suggestionController.readInitialContext(currentInputConnection)
+            }
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "IME subtype changed, updating locale to: ${newLocale.language}")
+            }
+        }
+        
+        switchToLayout(layoutToUse, showToast = false)
+        if (custom && SettingsManager.isToastOnLayoutSwitchEnabled(this)) {
+            SubtypeCycler.showUnifiedSubtypeToast(this, newSubtype, assets)
+        }
+    }
+
+    override fun onWindowHidden() {
+        languageSwitch.interrupt()
+        hangulTaps.interrupt()
+        val rebinding = keyboardVisibilityController.isRebindingCurrentEditor()
+        if (!rebinding) {
+            commandPress.editorChanged()
+            resetTrackpadSession()
+            prefixless.clear()
+            hangul.finish(currentInputConnection)
+        }
+        pendingKeyboardSurfaceTransition?.let(uiHandler::removeCallbacks)
+        pendingKeyboardSurfaceTransition = null
+        super.onWindowHidden()
+        if (::candidatesBarController.isInitialized) {
+            candidatesBarController.dismissEmojiPickerPopups()
+        }
+        keyboardVisibilityController.onImeWindowVisibilityChanged(shown = false)
+        SoftwareKeyboardAutoDetector.onInputWindowHidden()
+        invalidateRenderedStatusSnapshot()
+        if (::candidatesBarController.isInitialized) {
+            candidatesBarController.resetSuggestionActionMode()
+        }
+        if (!rebinding) {
+            multiTapController.finalizeCycle()
+            resetModifierStates(preserveNavMode = true)
+            suggestionController.onContextReset()
+        }
+    }
+    
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        val diff = lastImeConfiguration?.diff(newConfig) ?: -1
+        lastImeConfiguration = Configuration(newConfig)
+        refreshDisplayLanguage()
+        // Keep the attached view during hardware changes even on frameworks that reset it
+        // despite the input-method's declared configChanges.
+        if (diff != 0 && !ImeConfigurationPolicy.isHardwareOnlyChange(diff)) super.onConfigurationChanged(newConfig)
+        if (BuildConfig.DEBUG) Log.d(TAG, "IME configuration diff=0x${diff.toString(16)} preserveHardwareView=${ImeConfigurationPolicy.isHardwareOnlyChange(diff)}")
+        if (::textExpansionController.isInitialized) textExpansionController.clear()
+        invalidateRenderedStatusSnapshot()
+        if (::candidatesBarController.isInitialized) {
+            uiHandler.post { updateStatusBarText() }
+        }
+
+        val systemLocalesSignature = newConfig.locales.toLanguageTags()
+        if (systemLocalesSignature == lastSystemLocalesSignature) {
+            Log.d(TAG, "Configuration changed without locale changes; keeping IME subtypes and editor session")
+            return
+        }
+        lastSystemLocalesSignature = systemLocalesSignature
+
+        // Only locale changes require subtype registration. Physical-keyboard connect/disconnect
+        // also changes Configuration and must not restart the active editor session.
+        Log.d(TAG, "System locales changed, re-registering IME subtypes")
+        Handler(Looper.getMainLooper()).postDelayed({
+            // First, remove system locales without dictionary that are no longer in system
+            // (only when configuration changes, not when manually adding styles)
+            AdditionalSubtypeUtils.removeSystemLocalesWithoutDictionary(this)
+            // Then, auto-add new system locales without dictionary
+            AdditionalSubtypeUtils.autoAddSystemLocalesWithoutDictionary(this)
+            registerAdditionalSubtypes()
+        }, 500) // Small delay to ensure system has processed locale changes
+    }
+    
+    /**
+     * Called when the cursor position or selection changes in the text field.
+     */
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        val perfStart = ImePerfLogger.mark()
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (lastEditorSelectionStart != newSelStart || lastEditorSelectionEnd != newSelEnd) {
+            languageSwitch.interrupt()
+        }
+        editorSession?.let { editor ->
+            editor.composingStart = candidatesStart
+            editor.composingEnd = candidatesEnd
+            if (editor.suggestion?.sameSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd) == false) {
+                editor.suggestion = null
+            }
+        }
+        multiTapController.onSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        prefixless.onSelectionChanged(newSelStart, newSelEnd)
+        if (hangul.active) {
+            hangul.onUpdateSelection(currentInputConnection, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        }
+        lastEditorSelectionStart = newSelStart
+        lastEditorSelectionEnd = newSelEnd
+        val pickerCommitIndex =
+            if (newSelStart == newSelEnd) pendingEmojiSearchCommitCursors.indexOf(newSelStart) else -1
+        val pickerCommitArrived = pickerCommitIndex >= 0
+        // One report may cover several picks; later picks may still be on their way. Any other
+        // selection is not a pick's.
+        if (pickerCommitArrived) {
+            pendingEmojiSearchCommitCursors.subList(0, pickerCommitIndex + 1).clear()
+        } else {
+            pendingEmojiSearchCommitCursors.clear()
+        }
+        if (pickerCommitArrived && emojiSearchExternalSelectionStart != null) {
+            // The search's next key compares the app's selection with this snapshot.
+            emojiSearchExternalSelectionStart = newSelStart
+            emojiSearchExternalSelectionEnd = newSelEnd
+        }
+        // Typing moves the cursor forward by a character or two; anything else loses the word context.
+        if (newSelStart != newSelEnd || newSelStart < oldSelStart || newSelStart - oldSelStart > 2) {
+            rocks.pkb.plektra.inputmethod.aospkeyboard.KeyCorrection.invalidateWordContext()
+        }
+        liveSpeechEditor?.let { editor ->
+            val expected = if (candidatesEnd >= 0) candidatesEnd else editor.expectedCursor
+            if ((oldSelStart != newSelStart || oldSelEnd != newSelEnd) &&
+                (newSelStart != newSelEnd || (expected != null && newSelEnd != expected))) {
+                cancelSpeechRecognition()
+            } else return
+        }
+        
+        val state = inputContextState
+        val cursorPositionChanged = (oldSelStart != newSelStart) || (oldSelEnd != newSelEnd)
+        val collapsedSelection = newSelStart == newSelEnd
+        editorHasActiveSelection = !collapsedSelection
+        if (cursorPositionChanged && ::candidatesBarController.isInitialized) {
+            candidatesBarController.resetSuggestionActionMode()
+        }
+        val forwardByOne = oldSelStart == oldSelEnd &&
+            newSelEnd == newSelStart &&
+            newSelStart == oldSelStart + 1
+        val shouldSkipForCommit = skipNextSelectionUpdateAfterCommit && collapsedSelection && forwardByOne
+        // Clear the flag so subsequent cursor moves are always processed.
+        if (skipNextSelectionUpdateAfterCommit) {
+            skipNextSelectionUpdateAfterCommit = false
+        }
+
+        if (
+            symPage == 4 &&
+            ::candidatesBarController.isInitialized &&
+            candidatesBarController.isEmojiPickerSearchInputActive() &&
+            !shouldSkipForCommit &&
+            !pickerCommitArrived
+        ) {
+            // This callback comes from the app editor, not from the internal emoji search EditText.
+            // Any external selection/cursor update means hardware typing should return to the app
+            // until the user explicitly focuses the emoji search field again.
+            disableEmojiSearchInputCapture()
+        }
+        
+        if (cursorPositionChanged && collapsedSelection && !shouldSkipForCommit) {
+            if (!forwardByOne) {
+                DeferredPunctuationSpaceTracker.clear()
+            }
+            // Update suggestions on cursor movement (if suggestions enabled)
+            if (!state.shouldDisableSuggestions) {
+                suggestionController.onCursorMoved(currentInputConnection)
+            }
+            // Drop add-word candidate if cursor leaves its word
+            suggestionController.clearPendingAddWordIfCursorOutside(currentInputConnection)
+            
+            // Always update status bar (it handles variations/suggestions internally based on flags).
+            // Telegram can emit a selection update for every hardware key. Coalescing keeps
+            // expensive InputConnection reads from stacking up behind fast typing.
+            scheduleStatusBarTextUpdate()
+        }
+        if (cursorPositionChanged && ::textExpansionController.isInitialized) {
+            if (collapsedSelection) textExpansionController.scheduleRefresh()
+            else textExpansionController.clear()
+        }
+        if (SettingsManager.isSuggestionDebugLoggingEnabled(this)) {
+            Log.d(
+                TAG,
+                "onUpdateSelection collapsed=$collapsedSelection forwardByOne=$forwardByOne skipForCommit=$shouldSkipForCommit"
+            )
+        }
+        
+        // Auto-cap reads editor context through InputConnection. For simple typing feedback,
+        // debounce it so remote editors like Telegram don't pay that cost for every character.
+        if (cursorPositionChanged && collapsedSelection && forwardByOne) {
+            scheduleAutoCapitalizeOnSelectionChange(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+        } else {
+            pendingSelectionAutoCapCheck?.let { uiHandler.removeCallbacks(it) }
+            pendingSelectionAutoCapCheck = null
+            checkAutoCapitalizeOnSelectionChange(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+        }
+        ImePerfLogger.logDuration(
+            label = "onUpdateSelection",
+            startNanos = perfStart,
+            thresholdMs = 16L,
+            details = "forwardByOne=$forwardByOne skip=$shouldSkipForCommit"
+        )
+    }
+
+    private fun remapClicksPowerEvent(
+        remapped: DeviceSpecific.RemappedHardwareEvent,
+        event: KeyEvent?
+    ): ClicksPowerButtonEventMapper.Result {
+        val isClicksPowerKeyboard = !dispatchingClicksAccessibilityKeyEvent &&
+            (event
+                ?.takeIf { it.deviceId >= 0 }
+                ?.let { inputEvent ->
+                    inputEvent.deviceId in connectedClicksInputDeviceIds ||
+                        InputDevice.getDevice(inputEvent.deviceId)
+                            ?.let(DeviceSpecific::isClicksPowerKeyboard) == true
+                } == true)
+        return clicksPowerButtonEventMapper.map(
+            keyCode = remapped.keyCode,
+            event = remapped.event,
+            isClicksPowerKeyboard = isClicksPowerKeyboard,
+            clicksButtonMode = SettingsManager.getClicksButtonMode(this),
+            metaButtonMode = SettingsManager.getClicksMetaButtonMode(this),
+            altButtonMode = SettingsManager.getClicksAltButtonMode(this),
+            microphoneButtonMode = SettingsManager.getClicksMicrophoneButtonMode(this)
+        )
+    }
+
+    override fun dispatchClicksAccessibilityKeyEvent(event: KeyEvent): Boolean {
+        if (currentInputConnection == null || !inputContextState.isEditable) return false
+
+        val dispatch = {
+            dispatchingClicksAccessibilityKeyEvent = true
+            try {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> onKeyDown(event.keyCode, event)
+                    KeyEvent.ACTION_UP -> onKeyUp(event.keyCode, event)
+                }
+            } finally {
+                dispatchingClicksAccessibilityKeyEvent = false
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dispatch()
+        } else {
+            uiHandler.post(dispatch)
+        }
+        return true
+    }
+
+    override fun dispatchClicksDirectAction(action: ClicksButtonDirectAction): Boolean {
+        if (action != ClicksButtonDirectAction.TOGGLE_EMOJI_PICKER ||
+            currentInputConnection == null || !inputContextState.isEditable
+        ) {
+            return false
+        }
+        val dispatch = { toggleEmojiPicker() }
+        if (Looper.myLooper() == Looper.getMainLooper()) dispatch() else uiHandler.post(dispatch)
+        return true
+    }
+
+    private fun toggleEmojiPicker() {
+        ensureImeSurfaceVisible()
+        symLayoutController.openEmojiPickerPage()
+        updateStatusBarText()
+    }
+
+    private data class AccidentalKeyInput(
+        val resolution: PhysicalKeyResolver.Resolution,
+        val configuration: AccidentalKeyPressFilter.Configuration
+    )
+
+    private fun accidentalKeyInput(keyCode: Int, event: KeyEvent?): AccidentalKeyInput {
+        val device = event
+            ?.takeIf { it.deviceId >= 0 }
+            ?.let { InputDevice.getDevice(it.deviceId) }
+        val isPhysicalKeyboard = device != null &&
+            !device.isVirtual &&
+            device.sources and InputDevice.SOURCE_KEYBOARD == InputDevice.SOURCE_KEYBOARD
+        val isClicksPowerKeyboard = device?.let(DeviceSpecific::isClicksPowerKeyboard) == true
+        val resolved = physicalKeyResolver.resolve(
+                keyCode = keyCode,
+                event = event,
+                profile = ClicksPowerKeyboardLayout.takeIf { isClicksPowerKeyboard },
+                clicksState = if (isClicksPowerKeyboard) {
+                    ClicksPowerKeyboardController.currentState().keyboard
+                } else {
+                    null
+                }
+            )
+        val configuredButtonMode = if (isClicksPowerKeyboard) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_TAB -> SettingsManager.getClicksButtonMode(this)
+                KeyEvent.KEYCODE_META_LEFT -> SettingsManager.getClicksMetaButtonMode(this)
+                KeyEvent.KEYCODE_F12 -> SettingsManager.getClicksAltButtonMode(this)
+                KeyEvent.KEYCODE_F11 -> SettingsManager.getClicksMicrophoneButtonMode(this)
+                else -> null
+            }
+        } else {
+            null
+        }
+        val isConfiguredModifier = when (configuredButtonMode) {
+            SettingsManager.ClicksPowerButtonMode.ALT,
+            SettingsManager.ClicksPowerButtonMode.SYM,
+            SettingsManager.ClicksPowerButtonMode.QUICK_LAUNCHER,
+            SettingsManager.ClicksPowerButtonMode.OPEN_PLEKTRA,
+            SettingsManager.ClicksPowerButtonMode.TOGGLE_KEYBOARD_MODE,
+            SettingsManager.ClicksPowerButtonMode.TOGGLE_EMOJI_PICKER -> true
+            SettingsManager.ClicksPowerButtonMode.TAB -> false
+            SettingsManager.ClicksPowerButtonMode.NATIVE,
+            null -> resolved.isModifier
+        }
+        return AccidentalKeyInput(
+            resolution = resolved.copy(isModifier = isConfiguredModifier),
+            configuration = AccidentalKeyPressPolicy.configuration(
+                isPhysicalKeyboard = isPhysicalKeyboard,
+                isClicksPowerKeyboard = isClicksPowerKeyboard,
+                globalOverlapEnabled = SettingsManager.getOverlappingKeysEnabled(this),
+                clicksOverlapMode = SettingsManager.getClicksOverlappingKeysMode(this),
+                clicksNumberRowMode = SettingsManager.getClicksNumberRowInputMode(this),
+                clicksNumberRowRepeatEnabled = SettingsManager.isClicksNumberRowRepeatEnabled(this),
+                longPressThresholdMs = SettingsManager.getLongPressThreshold(this)
+            )
+        )
+    }
+
+    private fun replayProtectedNumberKey(
+        keyCode: Int,
+        replay: AccidentalKeyPressFilter.KeyUpResult.ReplayTap
+    ) {
+        replayingProtectedNumberKey = true
+        try {
+            val downHandled = onKeyDown(keyCode, replay.downEvent)
+            if (downHandled) {
+                onKeyUp(keyCode, replay.upEvent)
+            } else {
+                currentInputConnection?.let { inputConnection ->
+                    inputConnection.sendKeyEvent(replay.downEvent)
+                    inputConnection.sendKeyEvent(replay.upEvent)
+                }
+            }
+        } finally {
+            replayingProtectedNumberKey = false
+        }
+    }
+
+    /**
+     * Records raw hardware keys while a typing-training field is focused (no-op otherwise).
+     * Returns true when the key is consumed: in training, Delete marks a mistake instead of
+     * deleting, so that the IME and the editor never disagree about the text.
+     */
+    private fun traceHardwareKey(keyCode: Int, event: KeyEvent?): Boolean {
+        tracedKeySeq = 0L
+        val sink = TouchTraceHub.activeSink ?: return false
+        if (event == null) return false
+        val seq = TouchTraceHub.nextSeq()
+        val origin = when {
+            replayingProtectedNumberKey -> "replay"
+            dispatchingClicksAccessibilityKeyEvent -> "accessibility"
+            else -> "device"
+        }
+        sink.onHardwareKey(
+            HardwareKeySample.from(event, seq, origin, if (replayingProtectedNumberKey) replayCauseSeq else 0L)
+        )
+        tracedKeySeq = seq
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            TouchTraceHub.noteRawDown(keyCode, TouchTraceHub.RawKeyDown(seq, event.eventTime, event.downTime))
+        }
+        if (keyCode != KeyEvent.KEYCODE_DEL && keyCode != KeyEvent.KEYCODE_FORWARD_DEL) return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) sink.onUserDelete(event.eventTime)
+        return true
+    }
+
+    /** Records why a filter or remapping step dropped, replayed or rewrote the traced raw key. */
+    private fun traceKeyDecision(
+        action: String,
+        stage: String,
+        decision: String,
+        keyCode: Int,
+        reason: String = "",
+        outKeyCode: Int = keyCode,
+        deltaMs: Long = -1,
+        thresholdMs: Long = -1
+    ) {
+        val sink = TouchTraceHub.activeSink ?: return
+        sink.onKeyDecision(
+            HardwareKeyDecision(
+                seq = TouchTraceHub.nextSeq(),
+                causeSeq = tracedKeySeq,
+                uptimeMs = SystemClock.uptimeMillis(),
+                action = action,
+                stage = stage,
+                decision = decision,
+                reason = reason,
+                keyCode = keyCode,
+                outKeyCode = outKeyCode,
+                deltaMs = deltaMs,
+                thresholdMs = thresholdMs
+            )
+        )
+    }
+
+    private fun traceRemap(
+        action: String,
+        keyCode: Int,
+        event: KeyEvent?,
+        remapped: ClicksPowerButtonEventMapper.Result
+    ) {
+        if (TouchTraceHub.activeSink == null) return
+        when {
+            remapped.consume -> traceKeyDecision(
+                action, "remap", "consumed", keyCode,
+                reason = remapped.directAction?.toString() ?: "", outKeyCode = remapped.keyCode
+            )
+            remapped.keyCode != keyCode -> traceKeyDecision(action, "remap", "remapped", keyCode, outKeyCode = remapped.keyCode)
+            remapped.event !== event -> traceKeyDecision(action, "remap", "remapped", keyCode, reason = "event_rewritten")
+        }
+    }
+
+    internal val logicalSwitchModifierActive: Boolean
+        get() = ctrlOneShot || ctrlLatchActive || altOneShot || altLatchActive || altModifierLayerLatched ||
+            shiftLayerLatched || (shiftOneShot && !modifierStateController.shiftOneShotAutomatic)
+
+    internal fun permitsSwitchKey(code: Int, allowLogicalModifier: Boolean = false): Boolean {
+        if (!switchEditorActive || currentInputConnection == null ||
+            dispatchingSoftwareKeyboardKey || dispatchingClicksAccessibilityKeyEvent || replayingProtectedNumberKey ||
+            TouchTraceHub.editorAllowsTrace || isQuickLauncherTarget() || isLanguageSwitchInProgress ||
+            candidatesBarController.isEmojiPickerSearchInputActive() ||
+            getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+        ) return false
+        val info = currentInputEditorInfo ?: return false
+        // A binding can outlive a change of field. Require the live options as well
+        // as the session's own snippet marker before allowing literal input to switch.
+        val options = info.privateImeOptions?.split(',')?.map { it.trim() }.orEmpty()
+        val literal = InputContextState.LITERAL_ENTRY_IME_OPTION in options
+        if (inputContextState.isSnippetEditor &&
+            (info.packageName != BuildConfig.APPLICATION_ID || InputContextState.SNIPPET_IME_OPTION !in options)
+        ) return false
+        if (!inputContextState.permitsLanguageSwitch(!directBootLocked) ||
+            info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0 ||
+            info.inputType and (EditorInfo.TYPE_MASK_CLASS or EditorInfo.TYPE_MASK_VARIATION) !=
+                (inputContextState.inputClass or inputContextState.inputVariation) ||
+            SettingsManager.isRawModeApp(this, info.packageName) ||
+            literal != inputContextState.isSnippetEditor
+        ) return false
+        return !navModeController.isNavModeActive() && !ctrlLatchFromNavMode &&
+            !ctrlPressed && !ctrlPhysicallyPressed && !altPressed && !altPhysicallyPressed &&
+            !shiftPressed && !shiftPhysicallyPressed &&
+            (allowLogicalModifier || !logicalSwitchModifierActive) &&
+            !symPhysicallyPressed && !symTogglePendingOnKeyUp && symPage == 0 &&
+            code !in ctrlKeyMap && !LayoutMappingRepository.isMapped(code) &&
+            !alternateCharacterManager.hasAltMapping(code) &&
+            !alternateCharacterManager.hasSymLongPressMapping(code, false) &&
+            !alternateCharacterManager.hasSymLongPressMapping(code, true)
+    }
+
+    override fun onKeyMultiple(keyCode: Int, count: Int, event: KeyEvent?): Boolean {
+        languageSwitch.interrupt()
+        return super.onKeyMultiple(keyCode, count, event)
+    }
+
+    override fun onKeyLongPress(keyCode_: Int, event_: KeyEvent?): Boolean {
+        prefixless.interruptPress()
+        if (SwitchKeyCapture.focused) return false
+        if (languageSwitch.longPress(event_)) return true
+        hangulTaps.interrupt()
+        if (!replayingProtectedNumberKey) {
+            val accidentalInput = accidentalKeyInput(keyCode_, event_)
+            accidentalKeyPressFilter.shouldConsumeKeyDown(
+                keyCode = keyCode_,
+                event = event_,
+                resolution = accidentalInput.resolution,
+                configuration = accidentalInput.configuration
+            )?.let { suppressed ->
+                traceKeyDecision("long_press", "accidental_keys", "suppressed", keyCode_, suppressed.reason.debugName)
+                return true
+            }
+        }
+        val profileEvent = DeviceSpecific.remapHardwareKeyEvent(keyCode_, event_, physicalKeyboardProfileOverride)
+        val remapped = remapClicksPowerEvent(profileEvent, event_)
+        traceRemap("long_press", keyCode_, event_, remapped)
+        if (remapped.consume) return true
+        val keyCode = remapped.keyCode
+        val event = remapped.event
+        // Handle long press even when the keyboard is hidden but we still have a valid InputConnection.
+        val inputConnection = currentInputConnection
+        if (inputConnection == null) {
+            return super.onKeyLongPress(keyCode, event)
+        }
+        
+        // If the keyboard is hidden but we have an InputConnection, reactivate it
+        if (!isInputViewActive) {
+            isInputViewActive = true
+            if (!isInputViewShown) {
+                ensureImeSurfaceVisible()
+            }
+        }
+        
+        // Intercept long presses BEFORE Android handles them
+        if (alternateCharacterManager.hasAltMapping(keyCode)) {
+            // Consumiamo l'evento per evitare il popup di Android
+            return true
+        }
+        
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyDown(keyCode_: Int, event_: KeyEvent?): Boolean {
+        if (restoredLayoutPending && event_?.repeatCount == 0) applyRestoredLayoutIfIdle()
+        if (SwitchKeyCapture.focused) {
+            languageSwitch.reset()
+            return false
+        }
+        if (keyCode_ == KeyEvent.KEYCODE_SPACE && event_ != null && !dispatchingSoftwareKeyboardKey &&
+            prefixless.duplicateSpace(event_)
+        ) return true
+        languageSwitch.observeDown(event_, inputContextState,
+            !dispatchingSoftwareKeyboardKey && !dispatchingClicksAccessibilityKeyEvent && !replayingProtectedNumberKey)
+        val profileEvent = DeviceSpecific.remapHardwareKeyEvent(keyCode_, event_, physicalKeyboardProfileOverride)
+        if (!replayingProtectedNumberKey && allowKeyDiagnostics()) {
+            KeyboardEventTracker.notifyHardwareEdge(event_, fromIme = true, displayKeyCode = profileEvent.keyCode)
+        }
+        if (traceHardwareKey(keyCode_, event_)) return true
+        if ((speechConnection != null || pendingSpeechRecognition != null) &&
+            (keyCode_ == KeyEvent.KEYCODE_BACK || keyCode_ == KeyEvent.KEYCODE_ESCAPE)) {
+            cancelSpeechRecognition()
+            return true
+        }
+        if ((speechConnection != null || pendingSpeechRecognition != null) &&
+            (event_?.unicodeChar?.let { it != 0 } == true || keyCode_ in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ||
+                keyCode_ in listOf(KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN))) {
+            cancelSpeechRecognition()
+        }
+        val perfStart = ImePerfLogger.mark()
+        val previousHardware = hardwareDown
+        val previousHangulFinish = finishedHangulForEnter
+        hardwareDown = physicalCommand(event_)
+        finishedHangulForEnter = false
+        val previousSynthetic = syntheticSnippetInput
+        syntheticSnippetInput = previousSynthetic || event_ == null || event_.action != KeyEvent.ACTION_DOWN ||
+            event_.isCanceled || event_.isLongPress || event_.repeatCount != 0 ||
+            event_.flags and (KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_FALLBACK) != 0
+        try {
+        hardwareDown?.let { if (commandPress.ignoreDown(it)) return true }
+        if (!replayingProtectedNumberKey) {
+            val accidentalInput = accidentalKeyInput(keyCode_, event_)
+            accidentalKeyPressFilter.shouldConsumeKeyDown(
+                keyCode = keyCode_,
+                event = event_,
+                resolution = accidentalInput.resolution,
+                configuration = accidentalInput.configuration
+            )?.let { suppressed ->
+                traceKeyDecision("down", "accidental_keys", "suppressed", keyCode_, suppressed.reason.debugName)
+                notifyDebugKeyEvent(
+                    keyCode = keyCode_,
+                    event = event_,
+                    action = "KEY_DOWN_SUPPRESSED",
+                    origin = "accidental_keys",
+                    outputKeyCodeName = suppressed.debugOutput()
+                )
+                return true
+            }
+        }
+        val remapped = remapClicksPowerEvent(profileEvent, event_)
+        traceRemap("down", keyCode_, event_, remapped)
+        if (remapped.consume) {
+            hangulTaps.interrupt()
+            remapped.directAction?.let { ClicksButtonDirectActionExecutor.execute(this, it) }
+            return true
+        }
+        val keyCode = remapped.keyCode
+        val event = remapped.event
+        clicksPowerShiftTapFilter.shouldConsumeKeyDown(
+            isClicksPowerKeyboard = DeviceSpecific.resolveInputProfile(
+                event,
+                physicalKeyboardProfileOverride
+            ).profileId == "clicks_power",
+            keyCode = keyCode,
+            event = event
+        )?.let { suppressed ->
+            traceKeyDecision("down", "clicks_shift_bounce", "suppressed", keyCode, deltaMs = suppressed.deltaMs)
+            notifyDebugKeyEvent(
+                keyCode = keyCode,
+                event = event,
+                action = "KEY_DOWN_SUPPRESSED",
+                origin = "clicks_shift_bounce",
+                outputKeyCodeName = suppressed.debugOutput()
+            )
+            return true
+        }
+        bounceKeyFilter.shouldConsumeKeyDown(this, keyCode, event)?.let { suppressed ->
+            traceKeyDecision(
+                "down", "bounce_keys", "suppressed", keyCode, suppressed.category.debugName,
+                deltaMs = suppressed.deltaMs, thresholdMs = suppressed.thresholdMs
+            )
+            notifyDebugKeyEvent(
+                keyCode = keyCode,
+                event = event,
+                action = "KEY_DOWN_SUPPRESSED",
+                origin = "bounce_keys",
+                outputKeyCodeName = suppressed.debugOutput()
+            )
+            return true
+        }
+
+        // Only downs accepted by all hardware filters participate. Taking here also
+        // breaks the sequence on actions that never reach the Hangul dispatch below.
+        if (event?.isCanceled == true && (isPureModifierKey(keyCode) || keyCode == KEYCODE_SYM)) {
+            releaseTransientModifiers()
+            return true
+        }
+        if (isPureModifierKey(keyCode) || keyCode == KEYCODE_SYM) {
+            hardwareDown?.let { if (!commandPress.modifierDown(it)) return true }
+        }
+        multiTapController.resetForNewKey(keyCode)
+        prefixless.interruptPress()
+        val previousTap = hangulTaps.take(keyCode, event, hangulTapInterval)
+        if (keyCode_ == keyCode && languageSwitch.down(event_, keyCode)) return true
+        // Check if we have an editable field at the very start
+        val info = currentInputEditorInfo
+        val initialInputConnection = currentInputConnection
+        val inputType = info?.inputType ?: EditorInfo.TYPE_NULL
+        val hasEditableField = initialInputConnection != null && inputType != EditorInfo.TYPE_NULL
+        // Accepted hardware input settles the keypad choice before shortcut early returns.
+        if (hasEditableField && keyCode != KeyEvent.KEYCODE_BACK && event != null &&
+            event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0) {
+            hardwareKeypadAutoOpen.settle()
+        }
+        if (event_?.repeatCount == 0) consumedLanguageSwitchKeys.remove(keyCode_)
+        else if (keyCode_ in consumedLanguageSwitchKeys) return true
+        // Held after its edit action ran, even once Sym, Alt or the setting changed.
+        if (event_?.repeatCount == 0) consumedSymEditKeys.remove(keyCode_)
+        else if (keyCode_ in consumedSymEditKeys) return true
+        if (hasEditableField && (hangul.active || speechConnection != null || pendingSpeechRecognition != null) &&
+            inputEventRouter.handleSwipeToDelete(keyCode, event, initialInputConnection) {
+                interruptSpeechForEdit()
+                hangul.finish(initialInputConnection)
+            }
+        ) return true
+        val languageCtrl = event?.isCtrlPressed == true || ctrlPressed || ctrlPhysicallyPressed ||
+            ctrlLatchActive || ctrlOneShot || ctrlLatchFromNavMode
+        val languageAlt = event?.isAltPressed == true || altPressed || altPhysicallyPressed || altLatchActive || altOneShot
+        val normalSpaceDown = hasEditableField && keyCode == KeyEvent.KEYCODE_SPACE && keyCode_ == keyCode &&
+            !syntheticSnippetInput && event?.hasNoModifiers() == true &&
+            !dispatchingClicksAccessibilityKeyEvent && !replayingProtectedNumberKey && plainSpaceModifiers()
+        val snippetSettled = normalSpaceDown && canFinishSnippet(initialInputConnection)
+        if ((languageCtrl && keyCode != KeyEvent.KEYCODE_SPACE && !isPureModifierKey(keyCode)) ||
+            keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_TAB ||
+            keyCode == KeyEvent.KEYCODE_FORWARD_DEL || keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER ||
+            event?.isMetaPressed == true || event?.isCanceled == true
+        ) prefixless.clear()
+        val hangulEditor = hangulStyle && hasEditableField &&
+            !directBootLocked && HangulInputPolicy.supportsEditor(inputContextState) &&
+            !TouchTraceHub.editorAllowsTrace && !isQuickLauncherTarget(info)
+        val dubeolsikLetter = hangulEditor && isAlphabeticKey(keyCode) &&
+            if (dispatchingSoftwareKeyboardKey) candidatesBarController.showingDubeolsikLetters else usesBundledHardwareHangul
+        if (event != null && event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0) {
+            if (event.repeatCount == 0) {
+                modifiedHangulKeys.remove(keyCode_)
+                if ((dubeolsikLetter || (ctrlLatchFromNavMode && usesBundledHardwareHangul && isAlphabeticKey(keyCode))) &&
+                    (languageCtrl || languageAlt || symPhysicallyPressed || event.isSymPressed)
+                ) modifiedHangulKeys.add(keyCode_)
+            } else if (keyCode_ in modifiedHangulKeys && !languageCtrl && !languageAlt) {
+                // Preserve navigation repeats while Ctrl is still active.
+                return true
+            }
+        }
+        // Settle the span before any early-returning shortcut, expansion, Enter action or
+        // punctuation code can edit the app. Shift itself must leave a syllable open.
+        val shiftKey = keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_CAPS_LOCK
+        val composingDelete = keyCode == KeyEvent.KEYCODE_DEL && event?.isShiftPressed != true
+        // Shift and plain DEL act on the existing span even when only the screen uses
+        // Dubeolsik. Hardware letters still require the actual bundled hardware mapping.
+        val hangulKey = hangulEditor && !dispatchingSoftwareKeyboardKey &&
+            (usesBundledHardwareHangul || (hangul.active && (shiftKey || composingDelete))) &&
+            HangulInputPolicy.plainHardwareEvent(event) && !languageCtrl && !languageAlt &&
+            !symPhysicallyPressed && !symTogglePendingOnKeyUp && symPage == 0
+        if (hangul.active && (!hangulKey || !(shiftKey || composingDelete || LayoutMappingRepository.isMapped(keyCode)))) {
+            val initialSession = editorSession
+            val finished = hangul.finishBeforeCommand(initialInputConnection)
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                finishedHangulForEnter = true
+                if (!finished || editorSession !== initialSession || initialInputConnection !== currentInputConnection) {
+                    commandPress.claim(hardwareDown)
+                    return true
+                }
+            }
+        }
+        val reverseAltSpace = keyCode == KeyEvent.KEYCODE_SPACE && languageAlt && !languageCtrl &&
+            event?.isSymPressed != true && !symPhysicallyPressed &&
+            SettingsManager.isAltSpacePreviousLanguageEnabled(this)
+        if (hasEditableField && event?.isMetaPressed != true && reverseAltSpace) {
+            consumedLanguageSwitchKeys.add(keyCode_)
+            modifierStateController.registerNonModifierKey()
+            otherKeyInteractedDuringHold = true
+            altModifierLayerLatched = false
+            modifierStateController.clearCtrlState(resetPressedState = true)
+            modifierStateController.clearAltState(resetPressedState = true)
+            navModeController.cancelNotification()
+            navModeController.refreshNavModeState()
+            cycleLanguage(backwards = true)
+            updateStatusBarText()
+            return true
+        }
+        if (hasEditableField && !isInputViewActive) {
+            isInputViewActive = true
+        }
+        if (hasEditableField && ::candidatesBarController.isInitialized) {
+            candidatesBarController.resetSuggestionActionMode()
+        }
+
+        if (shouldPlayTypingSound(hasEditableField, keyCode, event)) {
+            typingSoundPlayer.play(keyCode)
+        }
+
+        val emojiSearchCtrlActive = event?.isCtrlPressed == true ||
+            ctrlPressed ||
+            ctrlPhysicallyPressed ||
+            ctrlLatchActive ||
+            ctrlOneShot ||
+            ctrlLatchFromNavMode
+        val emojiSearchCandidateActive =
+            hasEditableField &&
+                symPage == 4 &&
+                keyCode != KeyEvent.KEYCODE_BACK &&
+                keyCode != KEYCODE_SYM &&
+                !isPureModifierKey(keyCode) &&
+                ::candidatesBarController.isInitialized &&
+                candidatesBarController.isEmojiPickerSearchInputActive()
+        if (emojiSearchCandidateActive) {
+            ensureEmojiSearchCursorAnchorMonitoring(initialInputConnection)
+            if (shouldReturnEmojiSearchFocusToApp(initialInputConnection)) {
+                disableEmojiSearchInputCapture()
+            }
+        }
+        // Let the picker handle text-editing shortcuts before the generic Ctrl router can
+        // touch the app editor selection.
+        var emojiSearchTextCommitted = false
+        if (emojiSearchCandidateActive && candidatesBarController.isEmojiPickerSearchInputActive() &&
+            emojiSearchCtrlActive && keyCode == KeyEvent.KEYCODE_V && event != null && !event.isAltPressed &&
+            !event.isMetaPressed && !commandPress.claim(hardwareDown)) return true
+        if (
+            emojiSearchCandidateActive &&
+            candidatesBarController.isEmojiPickerSearchInputActive() &&
+            candidatesBarController.handleEmojiPickerSearchKeyDown(
+                event,
+                emojiSearchCtrlActive,
+                resolveTypedText = { typedEvent ->
+                    getCharacterStringFromLayout(
+                        typedEvent.keyCode,
+                        typedEvent,
+                        isShiftModifierActive(typedEvent)
+                    ).takeIf { it.isNotEmpty() }?.also { emojiSearchTextCommitted = true }
+                }
+            )
+        ) {
+            onEmojiSearchKeyUsed(
+                event,
+                ctrlShortcut = emojiSearchCtrlActive,
+                textCommitted = !emojiSearchCtrlActive &&
+                    (emojiSearchTextCommitted || keyCode == KeyEvent.KEYCODE_SPACE)
+            )
+            updateEmojiSearchExternalSelectionSnapshot(initialInputConnection)
+            ensureEmojiSearchCursorAnchorMonitoring(initialInputConnection)
+            return true
+        }
+        val emojiSearchInputConnection =
+            if (emojiSearchCandidateActive && candidatesBarController.isEmojiPickerSearchInputActive()) {
+                candidatesBarController.createEmojiPickerSearchInputConnection()
+            } else {
+                null
+            }
+        if (emojiSearchInputConnection != null && emojiSearchCtrlActive) {
+            val handled = inputEventRouter.handleCtrlModifiedKey(
+                keyCode = keyCode,
+                event = event,
+                inputConnection = emojiSearchInputConnection,
+                ctrlKeyMap = ctrlKeyMap,
+                ctrlLatchFromNavMode = ctrlLatchFromNavMode,
+                ctrlOneShot = ctrlOneShot,
+                ctrlPhysicallyPressed = ctrlPhysicallyPressed || ctrlPressed,
+                clearCtrlOneShot = { ctrlOneShot = false },
+                updateStatusBar = { updateStatusBarText() },
+                callSuper = { false },
+                toggleMinimalUi = { keyboardVisibilityController.toggleSlimMode() }
+            )
+            if (handled) {
+                // The router used up a Ctrl one-shot itself
+                onEmojiSearchKeyUsed(event, ctrlShortcut = false)
+                updateEmojiSearchExternalSelectionSnapshot(initialInputConnection)
+                ensureEmojiSearchCursorAnchorMonitoring(initialInputConnection)
+                return true
+            }
+        }
+
+        // Record before dispatch: prefix expansion, W10 and ordinary app fallback
+        // must see a physical press at most once, even if the candidate is canceled.
+        if (normalSpaceDown && initialInputConnection === prefixlessEditor()) {
+            prefixless.rememberSpace(event)
+        }
+        val expansionShortcutModifierActive = event?.isCtrlPressed == true ||
+            event?.isAltPressed == true || event?.isMetaPressed == true || event?.isShiftPressed == true ||
+            ctrlPressed || ctrlPhysicallyPressed || ctrlLatchActive || ctrlOneShot || ctrlLatchFromNavMode ||
+            altPressed || altPhysicallyPressed || altLatchActive || altOneShot ||
+            shiftPressed || modifierStateController.shiftPhysicallyPressed || shiftLayerLatched || shiftOneShot
+        if (hasEditableField && !expansionShortcutModifierActive &&
+            ::textExpansionController.isInitialized &&
+            textExpansionController.handleKeyDown(keyCode)
+        ) {
+            prefixless.clear()
+            return true
+        }
+        if (normalSpaceDown && handlePrefixlessSpace(initialInputConnection, snippetSettled, event)) return true
+
+        if (hasEditableField && keyCode == KEYCODE_SYM && event?.repeatCount == 0) {
+            symTogglePendingOnKeyUp = true
+            symChordUsedSinceKeyDown = false
+            symPhysicallyPressed = true
+            updateStatusBarText()
+        }
+
+        // Adapted from Mircea Horea IONICĂ (mionica), pastiera 12ce0a35c1.
+        if (hasEditableField && event?.repeatCount == 0 && keyCode == KeyEvent.KEYCODE_0 &&
+            DeviceSpecific.hasBlackberryKeyboard(DeviceSpecific.resolveInputProfile(event, physicalKeyboardProfileOverride).profileId) &&
+            (event.isAltPressed || altPhysicallyPressed || altLatchActive || altOneShot) &&
+            !event.isCtrlPressed && !ctrlPressed && !ctrlLatchActive && !ctrlOneShot &&
+            SettingsManager.getAltCtrlSpeechShortcutEnabled(this)) {
+            modifierStateController.clearAltState(resetPressedState = true)
+            updateStatusBarText()
+            startSpeechRecognition()
+            return true
+        }
+
+        // Minimal Phone dedicated keys (skip while Alt is active so its configured mapping can run)
+        // Gate this behavior to Minimal Phone devices only.
+        val altActiveForDedicatedKeys = event?.isAltPressed == true || altLatchActive || altOneShot
+        if (
+            hasEditableField &&
+            isMinimalPhoneHardwareActive() &&
+            keyCode == KEYCODE_EM &&
+            event?.repeatCount == 0 &&
+            !altActiveForDedicatedKeys
+        ) {
+            if (symPage == 4) {
+                symLayoutController.closeSymPage()
+                updateStatusBarText()
+            } else {
+                ensureImeSurfaceVisible()
+                symLayoutController.openEmojiPickerPage()
+                updateStatusBarText()
+            }
+            return true
+        }
+        if (
+            hasEditableField &&
+            isMinimalPhoneHardwareActive() &&
+            keyCode == KEYCODE_MIC &&
+            event?.repeatCount == 0 &&
+            !altActiveForDedicatedKeys
+        ) {
+            startSpeechRecognition()
+            return true
+        }
+
+        // Sym+C/V/X/A edit the text before any app shortcut or symbol chord gets the key.
+        if (
+            hasEditableField &&
+            (symTogglePendingOnKeyUp || event?.isSymPressed == true) &&
+            event?.repeatCount == 0 &&
+            SettingsManager.getSymEditShortcutsEnabled(this)
+        ) {
+            // The IME cannot see whether the app performed the action (the call is one-way), so an
+            // applicable Sym+C/V/X/A is always consumed. The key is left to the launcher and Sym
+            // chord blocks below only for a non-edit key, any Alt, or no connection.
+            val altActive = altActiveForDedicatedKeys || altPressed || altPhysicallyPressed
+            if (!altActive && keyCode == KeyEvent.KEYCODE_V && !claimPaste()) return true
+            val action = SymEditShortcuts.perform(keyCode, altActive, currentInputConnection)
+            if (action != null) {
+                symChordUsedSinceKeyDown = true
+                consumedSymEditKeys.add(keyCode_)
+                notifyDebugKeyEvent(
+                    keyCode = keyCode,
+                    event = event,
+                    action = "KEY_DOWN",
+                    origin = "ime_service",
+                    outputKeyCode = null,
+                    outputKeyCodeName = "sym_edit_${resources.getResourceEntryName(action)}"
+                )
+                return true
+            }
+        }
+
+        if (
+            hasEditableField &&
+            (symTogglePendingOnKeyUp || event?.isSymPressed == true) &&
+            SettingsManager.getPowerShortcutsEnabled(this) &&
+            SettingsManager.getQuickLauncherTextFieldShortcuts(this) &&
+            SettingsManager.getLauncherShortcut(this, keyCode) != null &&
+            event?.repeatCount == 0
+        ) {
+            symChordUsedSinceKeyDown = true
+            if (launcherShortcutController.handleLauncherShortcut(keyCode)) {
+                return true
+            }
+        }
+
+        if (
+            hasEditableField &&
+            event?.repeatCount == 0 &&
+            SettingsManager.getQuickLauncherAltShortcutsOutsideTextFields(this) &&
+            SettingsManager.getQuickLauncherAltShortcutsInTextFields(this) &&
+            (keyCode != KeyEvent.KEYCODE_SPACE || SettingsManager.getQuickLauncherAltSpaceInTextFields(this)) &&
+            SettingsManager.getLauncherShortcut(this, keyCode) != null &&
+            (event.isAltPressed || altPressed || altPhysicallyPressed || altLatchActive || altOneShot)
+        ) {
+            modifierStateController.clearAltState()
+            updateStatusBarText()
+            if (launcherShortcutController.handleLauncherShortcut(keyCode)) {
+                return true
+            }
+        }
+
+        if (
+            hasEditableField &&
+            symTogglePendingOnKeyUp &&
+            keyCode != KEYCODE_SYM &&
+            event?.repeatCount == 0 &&
+            !isPureModifierKey(keyCode)
+        ) {
+            symChordUsedSinceKeyDown = true
+            val symChar = symLayoutController.resolveChordSymbol(
+                keyCode = keyCode,
+                shiftPressed = event.isShiftPressed || shiftOneShot || capsLockEnabled
+            )
+            if (!symChar.isNullOrEmpty()) {
+                val inputConnection = currentInputConnection
+                val committed = handleBoundaryTextBeforeCommit(symChar, inputConnection) ||
+                    inputConnection?.commitText(symChar, 1) == true
+                if (committed) modifierStateController.consumeShiftOneShot()
+                updateStatusBarText()
+                return true
+            }
+        }
+
+        // If any SYM page or clipboard overlay is open, close on BACK and consume
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (candidatesBarController.handleBackPressed()) {
+                return true
+            }
+            if (symLayoutController.isSymActive()) {
+                if (symLayoutController.closeSymPage()) {
+                    updateStatusBarText()
+                    return true
+                }
+            }
+            // A user dismissal wins over an in-flight backend switch or queued recovery.
+            pendingKeyboardSurfaceTransition?.let(uiHandler::removeCallbacks)
+            pendingKeyboardSurfaceTransition = null
+            keyboardVisibilityController.cancelPendingSurfaceTransition()
+        }
+
+        val navModeBefore = navModeController.isNavModeActive()
+        val ctrlActiveBeforePrelude = event?.isCtrlPressed == true ||
+            ctrlPressed ||
+            ctrlPhysicallyPressed ||
+            ctrlLatchActive ||
+            ctrlOneShot ||
+            ctrlLatchFromNavMode
+
+        val isModifierKey = keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+            keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+            keyCode == KeyEvent.KEYCODE_CTRL_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
+            keyCode == KeyEvent.KEYCODE_ALT_RIGHT
+
+        if (event?.repeatCount == 0 && isModifierKey) {
+            if (touchedModifier != null && ctrlOrAlt(keyCode) == touchedModifier) {
+                heldByBoth = true
+                return true
+            }
+            // Pressing a latched key again cancels the visual latch and restores logical state.
+            if ((keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) && shiftLayerLatched) {
+                releaseLatchedShift()
+                return true
+            }
+            if ((keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) && altModifierLayerLatched) {
+                altModifierLayerLatched = false
+                lastAltTapUpTime = 0L
+                // Tapping ALT while the visual Device SYM layer is latched should fully disable Alt.
+                // Restoring the pre-hold snapshot here can resurrect stale one-shot/latch state.
+                modifierStateController.clearAltState(resetPressedState = true)
+                modifierStateBeforeHold = null
+                updateStatusBarText()
+                return true
+            }
+
+            modifierStateBeforeHold = modifierStateController.captureLogicalState()
+            variationInteractedDuringHold = false
+            otherKeyInteractedDuringHold = false
+            modifierDownTimes[keyCode] = event.eventTime
+        } else if (!isModifierKey && event?.repeatCount == 0) {
+            if (
+                CompatibilityWorkarounds.isClicksPowerSyntheticShiftChord(
+                    profileId = DeviceSpecific.resolveInputProfile(
+                        event,
+                        physicalKeyboardProfileOverride
+                    ).profileId,
+                    event = event,
+                    activeShiftDownTimes = sequenceOf(
+                        modifierDownTimes[KeyEvent.KEYCODE_SHIFT_LEFT],
+                        modifierDownTimes[KeyEvent.KEYCODE_SHIFT_RIGHT]
+                    ).filterNotNull()
+                )
+            ) {
+                modifierStateBeforeHold?.let(modifierStateController::restoreLogicalState)
+                updateStatusBarText()
+            }
+            // The second modifier's snapshot can contain the first one's tap.
+            // After the chord runs, releasing Shift first must not re-arm it.
+            if (dubeolsikLetter && shiftPressed && (ctrlPressed || altPressed)) {
+                modifierStateBeforeHold = null
+            }
+            otherKeyInteractedDuringHold = true
+            lastShiftTapUpTime = 0L
+            lastAltTapUpTime = 0L
+        }
+
+        if (!isModifierKey) {
+            modifierStateController.registerNonModifierKey()
+        }
+        
+        // If NO editable field is active, handle ONLY nav mode
+        if (!hasEditableField) {
+            if (KeyEventInputPolicy.appliesTo(info) && !navModeController.isNavModeActive() &&
+                (languageAlt || keyEventTextOutput.hasPressedKey(keyCode) ||
+                    keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT)) {
+                return handleKeyEventInput(keyCode, event) || super.onKeyDown(keyCode, event)
+            }
+            val powerShortcutsEnabled = SettingsManager.getPowerShortcutsEnabled(this)
+            return inputEventRouter.handleKeyDownWithNoEditableField(
+                keyCode = keyCode,
+                event = event,
+                ctrlKeyMap = ctrlKeyMap,
+                callbacks = InputEventRouter.NoEditableFieldCallbacks(
+                    isShortcutKey = { code -> isShortcutKey(code) },
+                    isLauncherPackage = { pkg -> launcherShortcutController.isLauncher(pkg) },
+                    handleLauncherShortcut = { key -> launcherShortcutController.handleLauncherShortcut(key) },
+                    handlePowerShortcut = { key -> launcherShortcutController.handlePowerShortcut(key) },
+                    togglePowerShortcutMode = { message, isNavModeActive -> 
+                        launcherShortcutController.togglePowerShortcutMode(
+                            showToast = { showPowerShortcutToast(it) },
+                            isNavModeActive = isNavModeActive
+                        )
+                    },
+                    callSuper = { super.onKeyDown(keyCode, event) },
+                    currentInputConnection = { currentInputConnection }
+                ),
+                ctrlLatchActive = ctrlLatchActive,
+                editorInfo = info,
+                currentPackageName = currentPackageName,
+                powerShortcutsEnabled = powerShortcutsEnabled,
+                allowNavMode = !isQuickLauncherTarget(info)
+            )
+        }
+        
+        val routingResult = inputEventRouter.handleEditableFieldKeyDownPrelude(
+            keyCode = keyCode,
+            params = InputEventRouter.EditableFieldKeyDownParams(
+                ctrlLatchFromNavMode = ctrlLatchFromNavMode,
+                ctrlLatchActive = ctrlLatchActive,
+                isInputViewActive = isInputViewActive,
+                isImeSurfaceRequestedOrShown =
+                    !keyboardVisibilityController.shouldRecoverSurfaceOnHardwareKey(),
+                hasInputConnection = hasEditableField
+            ),
+            callbacks = InputEventRouter.EditableFieldKeyDownCallbacks(
+                exitNavMode = { navModeController.exitNavMode() },
+                ensureImeSurfaceVisible = {
+                    keyboardVisibilityController.onHardwareInputRequested()
+                },
+                callSuper = { super.onKeyDown(keyCode, event) }
+            )
+        )
+        when (routingResult) {
+            InputEventRouter.EditableFieldRoutingResult.Consume -> return true
+            InputEventRouter.EditableFieldRoutingResult.CallSuper -> return super.onKeyDown(keyCode, event)
+            InputEventRouter.EditableFieldRoutingResult.Continue -> {}
+        }
+        
+        // Handle Alt+Shift for subtype cycling
+        if (
+            hasEditableField &&
+            event != null &&
+            event.repeatCount == 0 &&
+            SettingsManager.isAltShiftLayoutSwitchEnabled(this) &&
+            (((keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) &&
+                (event.isAltPressed || altPhysicallyPressed)) ||
+                ((keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) &&
+                    (event.isShiftPressed || shiftPhysicallyPressed)))
+        ) {
+            modifierStateController.clearAltState(resetPressedState = true)
+            modifierStateController.clearShiftState(resetPressedState = true)
+
+            val showToast = SettingsManager.isToastOnLayoutSwitchEnabled(this)
+            languageSwitch.supersede()
+            SubtypeCycler.cycleToNextSubtype(
+                context = this,
+                imeServiceClass = PhysicalKeyboardInputMethodService::class.java,
+                assets = assets,
+                showToast = showToast
+            )
+
+            updateStatusBarText()
+            return true
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_ENTER && event?.repeatCount == 0) {
+            // Recover if a previous chord lost its key-up while the input context changed.
+            consumeEnterUntilKeyUp = false
+        }
+
+        // Keep repeats from an already handled Enter chord away from the editor.
+        if (keyCode == KeyEvent.KEYCODE_ENTER && consumeEnterUntilKeyUp) {
+            return true
+        }
+
+        // Handle Alt+Enter for subtype cycling
+        if (
+            hasEditableField &&
+            event != null &&
+            event.repeatCount == 0 &&
+            SettingsManager.isAltEnterLayoutSwitchEnabled(this) &&
+            !languageCtrl && event.isMetaPressed.not() && event.isSymPressed.not() && !symPhysicallyPressed &&
+            (keyCode == KeyEvent.KEYCODE_ENTER &&
+                    (event.isAltPressed || altPhysicallyPressed))
+        ) {
+            consumeEnterUntilKeyUp = true
+            modifierStateController.clearAltState(resetPressedState = true)
+
+            val showToast = SettingsManager.isToastOnLayoutSwitchEnabled(this)
+            languageSwitch.supersede()
+            SubtypeCycler.cycleToNextSubtype(
+                context = this,
+                imeServiceClass = PhysicalKeyboardInputMethodService::class.java,
+                assets = assets,
+                showToast = showToast
+            )
+
+            updateStatusBarText()
+            return true
+        }
+
+        // Handle Ctrl+Space for subtype cycling
+        if (
+            hasEditableField &&
+            keyCode == KeyEvent.KEYCODE_SPACE &&
+            SettingsManager.isCtrlSpaceLayoutSwitchEnabled(this) &&
+            (event?.isCtrlPressed == true || ctrlPressed || ctrlLatchActive || ctrlOneShot) &&
+            !languageAlt && event?.isMetaPressed != true && event?.isSymPressed != true && !symPhysicallyPressed
+        ) {
+            consumedLanguageSwitchKeys.add(keyCode_)
+            var shouldUpdateStatusBar = false
+
+            // Clear Alt state if active so we don't leave Alt latched.
+            val hadAlt = altLatchActive || altOneShot || altPressed
+            if (hadAlt) {
+                modifierStateController.clearAltState(resetPressedState = true)
+                shouldUpdateStatusBar = true
+            }
+
+            // Always reset Ctrl state after Ctrl+Space to avoid leaving it active.
+            val hadCtrl = ctrlLatchActive ||
+                ctrlOneShot ||
+                ctrlPressed ||
+                ctrlPhysicallyPressed ||
+                ctrlLatchFromNavMode
+            if (hadCtrl) {
+                val navModeLatched = ctrlLatchFromNavMode
+                val keepLockedCtrl = ctrlLatchActive &&
+                    !ctrlLatchFromNavMode &&
+                    SettingsManager.getCtrlTapLatches(this) &&
+                    SettingsManager.getCtrlLatchStaysOnSpace(this)
+                if (keepLockedCtrl) {
+                    modifierStateController.ctrlOneShot = false
+                    modifierStateController.ctrlPressed = false
+                    modifierStateController.ctrlPhysicallyPressed = false
+                    modifierStateController.ctrlLatchFromNavMode = false
+                } else {
+                    modifierStateController.clearCtrlState(resetPressedState = true)
+                }
+                if (navModeLatched && !keepLockedCtrl) {
+                    navModeController.cancelNotification()
+                    navModeController.refreshNavModeState()
+                }
+                shouldUpdateStatusBar = true
+            }
+
+            // Cycle to next subtype
+            val showToast = SettingsManager.isToastOnLayoutSwitchEnabled(this)
+            languageSwitch.supersede()
+            if (SubtypeCycler.cycleToNextSubtype(this, PhysicalKeyboardInputMethodService::class.java, assets, showToast = showToast)) {
+                shouldUpdateStatusBar = true
+            }
+
+            if (shouldUpdateStatusBar) {
+                updateStatusBarText()
+            }
+            return true
+        }
+
+        val ic = currentInputConnection
+        val state = inputContextState
+        val isAutoCorrectEnabled = SettingsManager.getAutoCorrectEnabled(this) && !state.shouldDisableAutoCorrect
+        if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DEL) {
+            DeferredPunctuationSpaceTracker.clear()
+        }
+
+        clearAltOnBoundaryIfNeeded(keyCode) { updateStatusBarText() }
+        val manualShiftOneShot = keyCode == KeyEvent.KEYCODE_ENTER &&
+            shiftOneShot && !modifierStateController.shiftOneShotAutomatic
+        if (keyCode == KeyEvent.KEYCODE_ENTER && modifierStateController.consumeShiftOneShot()) {
+            updateStatusBarText()
+        }
+
+        if (handleEnterAsEditorAction(
+                keyCode,
+                info,
+                ic,
+                event,
+                manualShiftOneShot,
+                ctrlActiveBeforePrelude
+            )
+        ) {
+            return true
+        }
+        
+        val altActiveNow = event?.isAltPressed == true || altPressed || altLatchActive || altOneShot
+        val debugUnicodeOverride = resolveAltMappedUnicodeForDebug(
+            keyCode = keyCode,
+            altActive = altActiveNow
+        )
+
+        // Continue with normal IME logic
+        notifyDebugKeyEvent(
+            keyCode = keyCode,
+            event = event,
+            action = "KEY_DOWN",
+            origin = "ime_service",
+            unicodeCharOverride = debugUnicodeOverride
+        )
+        val ctrlActiveNow = event?.isCtrlPressed == true ||
+            ctrlPressed ||
+            ctrlPhysicallyPressed ||
+            ctrlLatchActive ||
+            ctrlOneShot ||
+            ctrlLatchFromNavMode
+        val layoutTextForKey = if (!altActiveNow && !ctrlActiveNow && LayoutMappingRepository.isMapped(keyCode)) {
+            LayoutMappingRepository.getCharacterStringWithModifiers(
+                keyCode, event?.isShiftPressed == true || shiftLayerLatched || (hangulKey && shiftPhysicallyPressed),
+                capsLockEnabled, shiftOneShot
+            )
+        } else null
+        when {
+            keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DEL -> {
+                DeferredPunctuationSpaceTracker.clear()
+            }
+            !altActiveNow && !ctrlActiveNow && ic != null -> {
+                val typedText = when {
+                    keyCode == KeyEvent.KEYCODE_SPACE -> " "
+                    layoutTextForKey != null -> layoutTextForKey
+                    event?.unicodeChar?.takeIf { it != 0 } != null -> event.unicodeChar.toChar().toString()
+                    else -> ""
+                }
+                val insertedDeferredSpace =
+                    DeferredPunctuationSpaceTracker.prepareForTextCommit(this, ic, typedText)
+                if (insertedDeferredSpace) {
+                    suggestionController.onContextReset()
+                    if (typedText.firstOrNull()?.isLetter() == true) {
+                        AutoCapitalizeHelper.enableAfterPunctuation(
+                            context = this,
+                            inputConnection = ic,
+                            shouldDisableAutoCapitalize = shouldDisableAutoCapitalize,
+                            onEnableShift = { modifierStateController.requestShiftOneShotFromAutoCap() },
+                            disableShift = { modifierStateController.clearAutomaticShiftOneShot() },
+                            onUpdateStatusBar = { updateStatusBarText() }
+                        )
+                    }
+                }
+            }
+        }
+        // The same resolved output the ordinary text pipeline receives. Consume an active
+        // deletion here, before forward-delete alternatives, correction undo or app dispatch.
+        if (hangulKey && ic != null && (composingDelete || layoutTextForKey != null) &&
+            handleHangulKey(keyCode, event, ic, layoutTextForKey, isAutoCorrectEnabled, previousTap)
+        ) {
+            return true
+        }
+        if (
+            inputEventRouter.handleConfiguredForwardDeleteAlternatives(
+                context = this,
+                keyCode = keyCode,
+                event = event,
+                inputConnection = ic,
+                altActive = altActiveNow
+            )
+        ) {
+            return true
+        }
+        if (!altActiveNow) {
+            if (
+                inputEventRouter.handleTextInputPipeline(
+                    context = this,
+                    keyCode = keyCode,
+                    event = event,
+                    inputConnection = ic,
+                    shouldDisableSuggestions = state.shouldDisableSuggestions,
+                    shouldDisableAutoCorrect = state.shouldDisableAutoCorrect,
+                    shouldDisableAutoCapitalize = shouldDisableAutoCapitalize,
+                    shouldDisableDoubleSpaceToPeriod = state.shouldDisableDoubleSpaceToPeriod,
+                    isAutoCorrectEnabled = isAutoCorrectEnabled,
+                    textInputController = textInputController,
+                    autoCorrectionManager = autoCorrectionManager,
+                    inputContextState = state,
+                    enableShiftOneShot = { requestAutoCapShiftOneShot() },
+                    editorInfo = info,
+                    typedText = layoutTextForKey
+                ) { updateStatusBarText() }
+            ) {
+                return true
+            }
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DEL && !altActiveNow && !ctrlActiveNow && composingDelete) {
+            prefixless.delete(ic)
+        }
+        if (!altActiveNow && !ctrlActiveNow && handleVietnameseTelexKey(keyCode, event, ic)) {
+            return true
+        }
+        
+        // Mircea Horea IONICĂ (mionica), pastiera 09b1f51ac9; no call/audio side effects.
+        if (hasEditableField && keyCode == KeyEvent.KEYCODE_GRAVE &&
+            DeviceSpecific.hasBlackberryKeyboard(DeviceSpecific.resolveInputProfile(event, physicalKeyboardProfileOverride).profileId) &&
+            !symLayoutController.isSymActive() && event != null && !event.isCtrlPressed && !ctrlPressed && !ctrlLatchActive && !ctrlOneShot &&
+            !altActiveNow) {
+            if (event.repeatCount == 0) {
+                ic.commitText(SettingsManager.getPhysicalKeyboardCurrencySymbol(this), 1)
+                modifierStateController.consumeShiftOneShot()
+                updateStatusBarText()
+            }
+            return true
+        }
+
+        val routingDecision = inputEventRouter.routeEditableFieldKeyDown(
+            keyCode = keyCode,
+            event = event,
+            params = InputEventRouter.EditableFieldKeyDownHandlingParams(
+                inputConnection = ic,
+                isNumericField = isNumericField,
+                isInputViewActive = isInputViewActive,
+                shiftPressed = shiftPressed,
+                shiftLayerLatched = shiftLayerLatched,
+                ctrlPressed = ctrlPressed,
+                ctrlPhysicallyPressed = ctrlPhysicallyPressed,
+                altPressed = altPressed,
+                ctrlLatchActive = ctrlLatchActive,
+                altLatchActive = altLatchActive,
+                ctrlLatchFromNavMode = ctrlLatchFromNavMode,
+                ctrlKeyMap = ctrlKeyMap,
+                ctrlOneShot = ctrlOneShot,
+                altOneShot = altOneShot,
+                clearAltOnSpaceEnabled = clearAltOnSpaceEnabled,
+                shiftOneShot = shiftOneShot,
+                capsLockEnabled = capsLockEnabled,
+                cursorUpdateDelayMs = CURSOR_UPDATE_DELAY,
+                altMappingsOverride = if (dispatchingSoftwareKeyboardKey) {
+                    AltModifierMappingResolver.resolve(assets, this)
+                } else {
+                    null
+                },
+                shouldDisableSmartFeatures = shouldDisableSmartFeatures,
+                isPasswordField = inputContextState.isPasswordField,
+                isDubeolsikLetter = dubeolsikLetter
+            ),
+            controllers = InputEventRouter.EditableFieldKeyDownControllers(
+                modifierStateController = modifierStateController,
+                symLayoutController = symLayoutController,
+                alternateCharacterManager = alternateCharacterManager,
+                variationStateController = variationStateController,
+                textInputController = textInputController
+            ),
+            callbacks = InputEventRouter.EditableFieldKeyDownHandlingCallbacks(
+                updateStatusBar = { updateStatusBarText() },
+                refreshStatusBar = { refreshStatusBar() },
+                disableShiftOneShot = {
+                    modifierStateController.consumeShiftOneShot()
+                },
+                clearAltOneShot = { altOneShot = false },
+                clearCtrlOneShot = { ctrlOneShot = false },
+                getCharacterFromLayout = { code, keyEvent, isShiftPressed ->
+                    getCharacterFromLayout(code, keyEvent, isShiftPressed)
+                },
+                isAlphabeticKey = { code -> isAlphabeticKey(code) },
+                callSuper = { super.onKeyDown(keyCode, event) },
+                callSuperWithKey = { defaultKeyCode, defaultEvent ->
+                    super.onKeyDown(defaultKeyCode, defaultEvent)
+                },
+                startSpeechRecognition = {
+                    // Alt+Ctrl uses the first modifier's tap too. An auto-repeat of
+                    // the second key must not immediately toggle recognition back off.
+                    if (event?.repeatCount == 0) {
+                        otherKeyInteractedDuringHold = true
+                        altOneShot = false
+                        ctrlOneShot = false
+                        startSpeechRecognition()
+                    }
+                },
+                getMapping = { code -> LayoutMappingRepository.getMapping(code) },
+                handleMultiTapCommit = { code, mapping, uppercase, inputConnection, allowLongPress ->
+                    handleMultiTapCommit(code, mapping, uppercase, inputConnection, allowLongPress)
+                },
+                isLongPressSuppressed = { code ->
+                    multiTapController.isLongPressSuppressed(code)
+                },
+                toggleMinimalUi = { keyboardVisibilityController.toggleSlimMode() },
+                handleBoundaryText = { text, inputConnection ->
+                    handleBoundaryTextBeforeCommit(text, inputConnection)
+                },
+                onShiftOneShotToggledOff = { suppressAutoCapRenderingAtCursorIfNeeded() }
+            )
+        )
+
+        val navModeAfter = navModeController.isNavModeActive()
+        if (navModeBefore != navModeAfter) {
+            suggestionController.onNavModeToggle()
+        }
+
+        // Some layouts pass unmapped digits through to Android. Record only the expected
+        // physical character. The next boundary must still prove Android actually inserted it.
+        if (routingDecision != InputEventRouter.EditableFieldRoutingResult.Consume &&
+            keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 && event != null &&
+            event.hasNoModifiers() && !ctrlActiveNow && !altActiveNow &&
+            ic != null && ic === prefixlessEditor()
+        ) {
+            prefixless.type(ic, (keyCode - KeyEvent.KEYCODE_0).toString()) { true }
+        }
+        return when (routingDecision) {
+            InputEventRouter.EditableFieldRoutingResult.Consume -> true
+            InputEventRouter.EditableFieldRoutingResult.CallSuper -> super.onKeyDown(keyCode, event)
+            InputEventRouter.EditableFieldRoutingResult.Continue -> super.onKeyDown(keyCode, event)
+        }
+        } finally {
+            hardwareDown = previousHardware
+            finishedHangulForEnter = previousHangulFinish
+            syntheticSnippetInput = previousSynthetic
+            ImePerfLogger.logDuration(
+                label = "onKeyDown",
+                startNanos = perfStart,
+                thresholdMs = 16L,
+                details = "repeat=${event_?.repeatCount ?: -1}"
+            )
+        }
+    }
+
+    private fun shouldPlayTypingSound(hasEditableField: Boolean, keyCode: Int, event: KeyEvent?): Boolean {
+        if (!hasEditableField || event?.repeatCount != 0) {
+            return false
+        }
+        return keyCode != KeyEvent.KEYCODE_BACK
+    }
+
+    private fun handleAltModifierKeyUp(keyCode: Int, event: KeyEvent?, allowVisualLayer: Boolean) {
+        if (altPressed) {
+            val downTime = modifierDownTimes[keyCode] ?: 0L
+            val holdDuration = if (downTime > 0) event?.eventTime?.minus(downTime) ?: 0L else 0L
+            val isLongHold = holdDuration > 300L
+            val stickyEnabled = allowVisualLayer && SettingsManager.isStaticVariationBarLayerStickyEnabled(this)
+            val isIntentionalHold = variationInteractedDuringHold || (isLongHold && !otherKeyInteractedDuringHold)
+
+            if (isIntentionalHold) {
+                modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                // Sticky layer activation is handled via double-tap, not hold.
+                altModifierLayerLatched = false
+                lastAltTapUpTime = 0L
+                variationInteractedDuringHold = false
+                otherKeyInteractedDuringHold = false
+                modifierStateBeforeHold = null
+                modifierStateController.altPressed = false
+                modifierStateController.altPhysicallyPressed = false
+                updateStatusBarText()
+            } else {
+                val result = modifierStateController.handleAltKeyUp(
+                    keyCode,
+                    now = ModifierKeyHandler.eventTimeOrUptime(event)
+                )
+                if (result.shouldUpdateStatusBar) {
+                    updateStatusBarText()
+                }
+                val isQuickTap = holdDuration < 300L && !variationInteractedDuringHold && !otherKeyInteractedDuringHold
+                if (stickyEnabled && isQuickTap) {
+                    val now = event?.eventTime ?: System.currentTimeMillis()
+                    if (lastAltTapUpTime > 0L && now - lastAltTapUpTime <= DOUBLE_TAP_THRESHOLD) {
+                        altModifierLayerLatched = true
+                        lastAltTapUpTime = 0L
+                        updateStatusBarText()
+                    } else {
+                        lastAltTapUpTime = now
+                    }
+                } else {
+                    lastAltTapUpTime = 0L
+                }
+            }
+            if (otherKeyInteractedDuringHold) altOneShot = false
+            variationInteractedDuringHold = false
+            otherKeyInteractedDuringHold = false
+            modifierDownTimes.remove(keyCode)
+        }
+    }
+
+    override fun onKeyUp(keyCode_: Int, event_: KeyEvent?): Boolean {
+        if (keyCode_ == KeyEvent.KEYCODE_SPACE && event_ != null && !dispatchingSoftwareKeyboardKey &&
+            prefixless.duplicateSpace(event_)
+        ) return true
+        val switchRelease = languageSwitch.takeUp(event_)
+        if (SwitchKeyCapture.focused) return false
+        val profileEvent = DeviceSpecific.remapHardwareKeyEvent(keyCode_, event_, physicalKeyboardProfileOverride)
+        if (!replayingProtectedNumberKey && allowKeyDiagnostics()) {
+            KeyboardEventTracker.notifyHardwareEdge(event_, fromIme = true, displayKeyCode = profileEvent.keyCode)
+        }
+        if (traceHardwareKey(keyCode_, event_)) return true
+        if ((speechConnection != null || pendingSpeechRecognition != null) &&
+            (keyCode_ == KeyEvent.KEYCODE_BACK || keyCode_ == KeyEvent.KEYCODE_ESCAPE)) {
+            cancelSpeechRecognition()
+            return true
+        }
+        if (!replayingProtectedNumberKey) {
+            when (val result = accidentalKeyPressFilter.onKeyUp(keyCode_, event_)) {
+                is AccidentalKeyPressFilter.KeyUpResult.Suppressed -> {
+                    traceKeyDecision("up", "accidental_keys", "suppressed", keyCode_, result.event.reason.debugName)
+                    notifyDebugKeyEvent(
+                        keyCode = keyCode_,
+                        event = event_,
+                        action = "KEY_UP_SUPPRESSED",
+                        origin = "accidental_keys",
+                        outputKeyCodeName = result.event.debugOutput()
+                    )
+                    return true
+                }
+                is AccidentalKeyPressFilter.KeyUpResult.ReplayTap -> {
+                    traceKeyDecision("up", "accidental_keys", "replay", keyCode_)
+                    replayCauseSeq = tracedKeySeq
+                    replayProtectedNumberKey(keyCode_, result)
+                    return true
+                }
+                null -> Unit
+            }
+        }
+        physicalCommand(event_)?.let {
+            if (commandPress.consumeUp(it)) {
+                consumedSymEditKeys.remove(keyCode_)
+                modifiedHangulKeys.remove(keyCode_)
+                if (keyCode_ == KeyEvent.KEYCODE_ENTER) consumeEnterUntilKeyUp = false
+                return true
+            }
+        }
+        if (event_?.isCanceled == true && (isPureModifierKey(profileEvent.keyCode) || profileEvent.keyCode == KEYCODE_SYM)) {
+            releaseTransientModifiers()
+            updateStatusBarText()
+            return true
+        }
+        if (consumedLanguageSwitchKeys.remove(keyCode_)) return true
+        if (!dispatchingSoftwareKeyboardKey) modifiedHangulKeys.remove(keyCode_)
+        val remapped = remapClicksPowerEvent(profileEvent, event_)
+        traceRemap("up", keyCode_, event_, remapped)
+        if (remapped.consume) return true
+        val keyCode = remapped.keyCode
+        val event = remapped.event
+        if (keyCode == KeyEvent.KEYCODE_ENTER && consumeEnterUntilKeyUp) {
+            consumeEnterUntilKeyUp = false
+            return true
+        }
+        clicksPowerShiftTapFilter.shouldConsumeKeyUp(keyCode, event)?.let { suppressed ->
+            traceKeyDecision("up", "clicks_shift_bounce", "suppressed", keyCode, deltaMs = suppressed.deltaMs)
+            notifyDebugKeyEvent(
+                keyCode = keyCode,
+                event = event,
+                action = "KEY_UP_SUPPRESSED",
+                origin = "clicks_shift_bounce",
+                outputKeyCodeName = suppressed.debugOutput()
+            )
+            return true
+        }
+        bounceKeyFilter.shouldConsumeKeyUp(keyCode, event)?.let { suppressed ->
+            traceKeyDecision(
+                "up", "bounce_keys", "suppressed", keyCode, suppressed.category.debugName,
+                deltaMs = suppressed.deltaMs, thresholdMs = suppressed.thresholdMs
+            )
+            notifyDebugKeyEvent(
+                keyCode = keyCode,
+                event = event,
+                action = "KEY_UP_SUPPRESSED",
+                origin = "bounce_keys",
+                outputKeyCodeName = suppressed.debugOutput()
+            )
+            return true
+        }
+        if (event != null && keyCode == KeyEvent.KEYCODE_SPACE && prefixless.pending(event)) {
+            if (plainSpaceModifiers() && event.hasNoModifiers()) {
+                val result = prefixless.release(event, SettingsManager.getLongPressThreshold(this))
+                if (result == PrefixlessSnippets.Result.REPLACED || result == PrefixlessSnippets.Result.UNCERTAIN) {
+                    snippetBoundary()
+                }
+            } else prefixless.clear()
+            return true
+        }
+        if (switchRelease != null) {
+            if (keyCode_ == keyCode) languageSwitch.release(switchRelease, event_, keyCode)
+            return true
+        }
+        if (!alternateCharacterManager.ownsComposingRelease(keyCode, event)) return true
+        if (hangulTaps.tracking && !dispatchingSoftwareKeyboardKey && !dispatchingClicksAccessibilityKeyEvent &&
+            !replayingProtectedNumberKey && event != null &&
+            event.flags and (KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_FALLBACK) == 0
+        ) {
+            val holdMs = alternateCharacterManager.composingHoldThreshold(keyCode)
+            val duplicate = alternateCharacterManager.isDuplicateRelease(keyCode, event)
+            when (val release = hangulTaps.onUp(keyCode, event, holdMs, duplicate)) {
+                HangulDoubleTapController.Release.STALE -> return true
+                HangulDoubleTapController.Release.NONE -> Unit
+                else -> {
+                    if (release == HangulDoubleTapController.Release.COMPLETE) {
+                        alternateCharacterManager.finishDueComposingHold(keyCode, event)
+                    }
+                    currentInputConnection?.let {
+                        hangul.releaseDoubleTap(it, cancelled = release == HangulDoubleTapController.Release.CANCEL)
+                    }
+                }
+            }
+        }
+        if (consumedSymEditKeys.remove(keyCode_)) {
+            notifyDebugKeyEvent(keyCode, event, "KEY_UP", origin = "ime_service")
+            return true
+        }
+
+        // Check if we have an editable field at the start (same logic as onKeyDown)
+        val info = currentInputEditorInfo
+        val ic = currentInputConnection
+        val inputType = info?.inputType ?: EditorInfo.TYPE_NULL
+        val hasEditableField = ic != null && inputType != EditorInfo.TYPE_NULL
+
+        if (
+            hasEditableField &&
+            symPage == 4 &&
+            keyCode != KeyEvent.KEYCODE_BACK &&
+            keyCode != KEYCODE_SYM &&
+            !isPureModifierKey(keyCode) &&
+            ::candidatesBarController.isInitialized &&
+            candidatesBarController.isEmojiPickerSearchInputActive() &&
+            candidatesBarController.shouldConsumeEmojiPickerSearchKeyUp(
+                event,
+                event?.isCtrlPressed == true ||
+                    ctrlPressed ||
+                    ctrlPhysicallyPressed ||
+                    ctrlLatchActive ||
+                    ctrlOneShot ||
+                    ctrlLatchFromNavMode
+            )
+        ) {
+            return true
+        }
+        
+        if (keyEventTextOutput.consumeKeyUp(keyCode)) return true
+        if (!hasEditableField && KeyEventInputPolicy.appliesTo(info) &&
+            (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT)) {
+            handleAltModifierKeyUp(keyCode, event, allowVisualLayer = false)
+            return true
+        }
+
+        // If NO editable field is active, handle ONLY nav mode Ctrl release
+        if (!hasEditableField) {
+            if (keyCode == KEYCODE_SYM) {
+                symTogglePendingOnKeyUp = false
+                symChordUsedSinceKeyDown = false
+                symPhysicallyPressed = false
+            }
+            // A normal Ctrl release completes this hold even when QuickLauncher owns the key.
+            // A later focus change must not restore the snapshot from before the Nav toggle.
+            if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) {
+                modifierDownTimes.remove(keyCode)
+                if (modifierDownTimes.isEmpty()) modifierStateBeforeHold = null
+            }
+            return inputEventRouter.handleKeyUpWithNoEditableField(
+                keyCode = keyCode,
+                event = event,
+                ctrlKeyMap = ctrlKeyMap,
+                callbacks = InputEventRouter.NoEditableFieldCallbacks(
+                    isShortcutKey = { code -> isShortcutKey(code) },
+                    isLauncherPackage = { pkg -> launcherShortcutController.isLauncher(pkg) },
+                    handleLauncherShortcut = { key -> launcherShortcutController.handleLauncherShortcut(key) },
+                    handlePowerShortcut = { key -> launcherShortcutController.handlePowerShortcut(key) },
+                    togglePowerShortcutMode = { message, isNavModeActive -> 
+                        launcherShortcutController.togglePowerShortcutMode(
+                            showToast = { showPowerShortcutToast(it) },
+                            isNavModeActive = isNavModeActive
+                        )
+                    },
+                    callSuper = { super.onKeyUp(keyCode, event) },
+                    currentInputConnection = { currentInputConnection }
+                ),
+                allowNavMode = !isQuickLauncherTarget(info)
+            )
+        }
+        
+        // Continue with normal IME logic for text fields
+        val inputConnection = currentInputConnection ?: return super.onKeyUp(keyCode, event)
+        
+        // Always notify the tracker (even when the event is consumed)
+        notifyDebugKeyEvent(keyCode, event, "KEY_UP", origin = "ime_service")
+        
+        if (heldByBoth && ctrlOrAlt(keyCode) == touchedModifier) {
+            heldByBoth = false
+            return true
+        }
+
+        // Handle Shift release for double-tap
+        if (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
+            if (shiftPressed) {
+                val downTime = modifierDownTimes[keyCode] ?: 0L
+                val holdDuration = if (downTime > 0) event?.eventTime?.minus(downTime) ?: 0L else 0L
+                val isLongHold = holdDuration > 300L
+                val stickyEnabled = SettingsManager.isStaticVariationBarLayerStickyEnabled(this)
+                val isIntentionalHold = variationInteractedDuringHold || (isLongHold && !otherKeyInteractedDuringHold)
+
+                if (isIntentionalHold) {
+                    modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                    // Sticky layer activation is handled via double-tap, not hold.
+                    shiftLayerLatched = false
+                    lastShiftTapUpTime = 0L
+                    variationInteractedDuringHold = false
+                    otherKeyInteractedDuringHold = false
+                    modifierStateBeforeHold = null
+                    modifierStateController.shiftPressed = false
+                    modifierStateController.shiftPhysicallyPressed = false
+                    updateStatusBarText()
+                } else {
+                    val result = modifierStateController.handleShiftKeyUp(keyCode)
+                    if (result.shouldUpdateStatusBar) {
+                        updateStatusBarText()
+                    }
+                    val isQuickTap = holdDuration < 300L && !variationInteractedDuringHold && !otherKeyInteractedDuringHold
+                    if (stickyEnabled && isQuickTap) {
+                        val now = event?.eventTime ?: System.currentTimeMillis()
+                        if (lastShiftTapUpTime > 0L && now - lastShiftTapUpTime <= DOUBLE_TAP_THRESHOLD) {
+                            shiftLayerLatched = true
+                            lastShiftTapUpTime = 0L
+                            updateStatusBarText()
+                        } else {
+                            lastShiftTapUpTime = now
+                        }
+                    } else {
+                        lastShiftTapUpTime = 0L
+                    }
+                }
+                variationInteractedDuringHold = false
+                otherKeyInteractedDuringHold = false
+                modifierDownTimes.remove(keyCode)
+            }
+            return super.onKeyUp(keyCode, event)
+        }
+        
+        // Handle Ctrl release for double-tap
+        if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) {
+            if (ctrlPressed) {
+                val downTime = modifierDownTimes[keyCode] ?: 0L
+                val holdDuration = if (downTime > 0) event?.eventTime?.minus(downTime) ?: 0L else 0L
+                val isLongHold = holdDuration > 300L
+                val shortcutUsedDuringHold = otherKeyInteractedDuringHold
+                val isIntentionalHold = variationInteractedDuringHold || (isLongHold && !otherKeyInteractedDuringHold)
+
+                if (isIntentionalHold) {
+                    modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+                    variationInteractedDuringHold = false
+                    otherKeyInteractedDuringHold = false
+                    modifierStateBeforeHold = null
+                    modifierStateController.ctrlPressed = false
+                    modifierStateController.ctrlPhysicallyPressed = false
+                    updateStatusBarText()
+                } else {
+                    val result = modifierStateController.handleCtrlKeyUp(
+                        keyCode,
+                        now = ModifierKeyHandler.eventTimeOrUptime(event)
+                    )
+                    if (result.shouldUpdateStatusBar) {
+                        updateStatusBarText()
+                    }
+                }
+                // Ctrl key-down enables one-shot; if Ctrl was used as a physically held shortcut,
+                // clear that one-shot on release so Ctrl doesn't remain active.
+                if (shortcutUsedDuringHold && ctrlOneShot && !ctrlLatchActive) {
+                    ctrlOneShot = false
+                    updateStatusBarText()
+                }
+                modifierDownTimes.remove(keyCode)
+            }
+            return super.onKeyUp(keyCode, event)
+        }
+        
+        // Handle Alt release for double-tap
+        if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {
+            handleAltModifierKeyUp(keyCode, event, allowVisualLayer = true)
+            return super.onKeyUp(keyCode, event)
+        }
+
+        // Toggle SYM layout on key release only when SYM was tapped alone.
+        if (keyCode == KEYCODE_SYM) {
+            symPhysicallyPressed = false
+            if (symTogglePendingOnKeyUp && !symChordUsedSinceKeyDown) {
+                // The on-screen SYM key arrives here as a synthetic soft-keyboard event.
+                val onScreen = event != null && event.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0
+                symLayoutController.toggleSymPage(onScreen)
+            }
+            symTogglePendingOnKeyUp = false
+            symChordUsedSinceKeyDown = false
+            updateStatusBarText()
+            return true
+        }
+        
+        if (symLayoutController.handlePagedKeyUp(
+                keyCode,
+                currentInputConnection,
+                updateStatusBar = { updateStatusBarText() },
+                onSymbolCommitted = { modifierStateController.consumeShiftOneShot() }
+            )
+        ) {
+            return true
+        }
+        if (symLayoutController.handleKeyUp(keyCode, shiftPressed)) {
+            return true
+        }
+
+        val handled = super.onKeyUp(keyCode, event)
+        if (!isPureModifierKey(keyCode) && ::textExpansionController.isInitialized) {
+            textExpansionController.scheduleRefresh()
+        }
+        return handled
+    }
+
+    /**
+     * Aggiunge una nuova mappatura Alt+tasto -> carattere.
+     */
+    fun addAltKeyMapping(keyCode: Int, character: String) {
+        alternateCharacterManager.addAltKeyMapping(keyCode, character)
+    }
+
+    /**
+     * Rimuove una mappatura Alt+tasto esistente.
+     */
+    fun removeAltKeyMapping(keyCode: Int) {
+        alternateCharacterManager.removeAltKeyMapping(keyCode)
+    }
+    
+    /**
+     * Updates additional IME subtypes from SharedPreferences.
+     * This must be called from within the IME service process.
+     */
+    private fun updateAdditionalSubtypes() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            val packageName = packageName
+            val serviceName = PhysicalKeyboardInputMethodService::class.java.name
+            
+            val imeInfo = imm.enabledInputMethodList.find {
+                it.packageName == packageName && 
+                it.serviceName == serviceName
+            } ?: run {
+                Log.w(TAG, "IME not found, cannot update additional subtypes")
+                return
+            }
+            
+            val imeId = imeInfo.id
+            val additionalSubtypes = SettingsManager.getAdditionalImeSubtypes(this).filterNot(AppLocaleManager::isFrench)
+            
+            
+            if (additionalSubtypes.isEmpty()) {
+                // Clear additional subtypes
+                setAdditionalInputMethodSubtypesCompat(imm, imeId, emptyArray())
+                Log.d(TAG, "Cleared additional subtypes")
+                return
+            }
+            
+            // Build subtypes
+            val subtypes = additionalSubtypes.map { langCode ->
+                val localeTag = getLocaleTagForLanguage(langCode)
+                val nameResId = getSubtypeNameResourceId(langCode)
+                InputMethodSubtype.InputMethodSubtypeBuilder()
+                    .setSubtypeNameResId(nameResId)
+                    .setSubtypeLocale(localeTag)
+                    .setSubtypeMode("keyboard")
+                    .setSubtypeExtraValue("noSuggestions=true")
+                    .build()
+            }
+            
+            setAdditionalInputMethodSubtypesCompat(imm, imeId, subtypes.toTypedArray())
+            Log.d(TAG, "Updated ${subtypes.size} additional subtypes from IME service")
+            
+        } catch (_: Exception) {
+            Log.e(TAG, "Error updating additional subtypes from IME service")
+        }
+    }
+    
+    private fun getLocaleTagForLanguage(languageCode: String): String {
+        val localeMap = mapOf(
+            "ru" to "ru_RU",
+            "pt" to "pt_PT",
+            "de" to "de_DE",
+            "da" to "da_DK",
+            "no" to "no_NO",
+            "nb" to "nb_NO",
+            "nn" to "nn_NO",
+            "es" to "es_ES",
+            "pl" to "pl_PL",
+            "it" to "it_IT",
+            "en" to "en_US"
+        )
+        return localeMap[languageCode.lowercase()] ?: languageCode
+    }
+    
+    private fun getSubtypeNameResourceId(languageCode: String): Int {
+        val resourceName = "input_method_name_$languageCode"
+        return resources.getIdentifier(resourceName, "string", packageName)
+            .takeIf { it != 0 } ?: R.string.input_method_name
+    }
+
+    private fun resetTrackpadSession() {
+        trackpadSession = Any()
+        // Some devices start at MOVE. Ignore the remainder of an interrupted
+        // gesture even if it sends more MOVE events before the final UP.
+        if (nativeTrackpadGestureStart != null) nativeTrackpadGestureHandled = true
+        nativeTrackpadGestureStart = null
+        nativeTrackpadLastEventTimeUptimeMs = 0L
+        nativeTrackpadGestureAtMs = 0L
+    }
+
+    private fun handleNativeImeTrackpadMotion(event: MotionEvent, origin: String): Boolean {
+        if (!isNativeImeTrackpadProviderActive()) {
+            return false
+        }
+        if (!DeviceSpecific.isTitan2Device()) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            return false
+        }
+
+        val deviceName = InputDevice.getDevice(event.deviceId)?.name.orEmpty()
+        val isTrackpadEvent = event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            deviceName.equals("touchPad", ignoreCase = true)
+        if (!isTrackpadEvent) {
+            return false
+        }
+
+        Log.d(
+            TRACKPAD_DEBUG_TAG,
+            "NativeMotion[$origin]: action=${motionActionName(event.actionMasked)} source=${event.source}(0x${event.source.toString(16)}) deviceId=${event.deviceId} device='$deviceName' x=${event.x} y=${event.y}"
+        )
+        return processNativeTrackpadMotion(event, origin)
+    }
+
+    private fun processNativeTrackpadMotion(event: MotionEvent, origin: String): Boolean {
+        languageSwitch.interrupt()
+        hangulTaps.interrupt()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val xRange = nativeImeTrackpadAxisRange(event, MotionEvent.AXIS_X)
+                nativeTrackpadGestureStart = NativeTrackpadGestureStart(
+                    editor = currentInputConnection,
+                    x = event.x,
+                    y = event.y,
+                    xRange = xRange,
+                    origin = origin,
+                    actionName = motionActionName(event.actionMasked),
+                    deviceId = event.deviceId,
+                    source = event.source,
+                    eventTimeUptimeMs = event.eventTime
+                )
+                DebugCaptureStore.recordRawTrackpadEvent(
+                    provider = SettingsManager.TRACKPAD_PROVIDER_NATIVE_IME,
+                    origin = origin,
+                    phase = "down",
+                    action = motionActionName(event.actionMasked),
+                    outcome = "start",
+                    startX = event.x,
+                    startY = event.y,
+                    x = event.x,
+                    y = event.y,
+                    deltaX = 0f,
+                    deltaY = 0f,
+                    threshold = nativeImeTrackpadSuggestionSwipeThreshold(),
+                    deviceId = event.deviceId,
+                    source = event.source,
+                    eventTimeUptimeMs = event.eventTime
+                )
+                nativeTrackpadLastX = event.x
+                nativeTrackpadLastY = event.y
+                nativeTrackpadLastEventTimeUptimeMs = event.eventTime
+                nativeTrackpadGestureHandled = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (nativeTrackpadGestureHandled) return true
+                if (nativeTrackpadGestureStart?.let { it.deviceId != event.deviceId } == true) return false
+                nativeTrackpadGestureStart ?: NativeTrackpadGestureStart(
+                    editor = currentInputConnection,
+                    x = event.x,
+                    y = event.y,
+                    xRange = nativeImeTrackpadAxisRange(event, MotionEvent.AXIS_X),
+                    origin = origin,
+                    actionName = motionActionName(event.actionMasked),
+                    deviceId = event.deviceId,
+                    source = event.source,
+                    eventTimeUptimeMs = event.eventTime
+                ).also { nativeTrackpadGestureStart = it }
+                for (index in 0 until event.historySize) {
+                    val historicalX = event.getHistoricalX(0, index)
+                    val historicalY = event.getHistoricalY(0, index)
+                    nativeTrackpadLastX = historicalX
+                    nativeTrackpadLastY = historicalY
+                    nativeTrackpadLastEventTimeUptimeMs = event.getHistoricalEventTime(index)
+                }
+                nativeTrackpadLastX = event.x
+                nativeTrackpadLastY = event.y
+                nativeTrackpadLastEventTimeUptimeMs = event.eventTime
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val start = nativeTrackpadGestureStart
+                if (start != null && !nativeTrackpadGestureHandled && start.deviceId == event.deviceId &&
+                    start.editor === currentInputConnection
+                ) {
+                    handleNativeImeTrackpadSwipeCandidate(
+                        start = start,
+                        x = nativeTrackpadLastX,
+                        y = nativeTrackpadLastY,
+                        phase = "up",
+                        eventTimeUptimeMs = nativeTrackpadLastEventTimeUptimeMs.takeIf { it > 0L } ?: event.eventTime
+                    )
+                }
+                nativeTrackpadGestureStart = null
+                nativeTrackpadGestureHandled = false
+                nativeTrackpadLastEventTimeUptimeMs = 0L
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                nativeTrackpadGestureStart = null
+                nativeTrackpadGestureHandled = false
+                nativeTrackpadLastEventTimeUptimeMs = 0L
+                return true
+            }
+            else -> return false
+        }
+    }
+
+    private fun handleNativeImeTrackpadSwipeCandidate(
+        start: NativeTrackpadGestureStart,
+        x: Float,
+        y: Float,
+        phase: String,
+        eventTimeUptimeMs: Long
+    ): Boolean {
+        val deltaX = x - start.x
+        val deltaY = y - start.y
+        val upwardDistance = -deltaY
+        val leftwardDistance = -deltaX
+        val suggestionThreshold = nativeImeTrackpadSuggestionSwipeThreshold()
+        val deleteThreshold = nativeImeTrackpadDeleteSwipeThreshold()
+        val durationMs = (eventTimeUptimeMs - start.eventTimeUptimeMs).coerceAtLeast(1L)
+        val upVelocity = upwardDistance / durationMs
+        val leftVelocity = leftwardDistance / durationMs
+        val verticalEnough = upwardDistance >= suggestionThreshold
+        val mostlyVertical = kotlin.math.abs(deltaX) < upwardDistance / 4f
+        val verticalFastEnough = upVelocity >= NATIVE_TRACKPAD_MIN_SWIPE_VELOCITY_PX_PER_MS
+        val leftEnough = leftwardDistance >= deleteThreshold
+        val mostlyHorizontal = kotlin.math.abs(deltaY) < leftwardDistance / 4f
+        val horizontalFastEnough = leftVelocity >= NATIVE_TRACKPAD_MIN_SWIPE_VELOCITY_PX_PER_MS
+        Log.d(
+            TRACKPAD_DEBUG_TAG,
+            "Native candidate[$phase]: startX=${start.x}, startY=${start.y}, x=$x, y=$y, dx=$deltaX, dy=$deltaY, up=$upwardDistance, left=$leftwardDistance, suggestionThreshold=$suggestionThreshold, deleteThreshold=$deleteThreshold, duration=${durationMs}ms, upVelocity=$upVelocity, leftVelocity=$leftVelocity, verticalEnough=$verticalEnough, mostlyVertical=$mostlyVertical, verticalFastEnough=$verticalFastEnough, leftEnough=$leftEnough, mostlyHorizontal=$mostlyHorizontal, horizontalFastEnough=$horizontalFastEnough"
+        )
+        val candidateThreshold = if (leftwardDistance > upwardDistance) deleteThreshold else suggestionThreshold
+        val direction = when {
+            verticalEnough && mostlyVertical && verticalFastEnough -> NativeTrackpadSwipeDirection.UP
+            leftEnough &&
+                mostlyHorizontal &&
+                horizontalFastEnough &&
+                SettingsManager.getSwipeToDelete(this) &&
+                SettingsManager.getSwipeToDeleteProvider(this) == SettingsManager.SWIPE_TO_DELETE_PROVIDER_NATIVE_IME -> NativeTrackpadSwipeDirection.LEFT
+            else -> {
+                DebugCaptureStore.recordRawTrackpadEvent(
+                    provider = SettingsManager.TRACKPAD_PROVIDER_NATIVE_IME,
+                    origin = start.origin,
+                    phase = phase,
+                    action = start.actionName,
+                    outcome = "candidate",
+                    startX = start.x,
+                    startY = start.y,
+                    x = x,
+                    y = y,
+                    deltaX = deltaX,
+                    deltaY = deltaY,
+                    threshold = candidateThreshold,
+                    deviceId = start.deviceId,
+                    source = start.source,
+                    eventTimeUptimeMs = eventTimeUptimeMs
+                )
+                return false
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - nativeTrackpadGestureAtMs < 250L) {
+            DebugCaptureStore.recordRawTrackpadEvent(
+                provider = SettingsManager.TRACKPAD_PROVIDER_NATIVE_IME,
+                origin = start.origin,
+                phase = phase,
+                action = start.actionName,
+                outcome = "debounced",
+                startX = start.x,
+                startY = start.y,
+                x = x,
+                y = y,
+                deltaX = deltaX,
+                deltaY = deltaY,
+                threshold = when (direction) {
+                    NativeTrackpadSwipeDirection.UP -> suggestionThreshold
+                    NativeTrackpadSwipeDirection.LEFT -> deleteThreshold
+                },
+                deviceId = start.deviceId,
+                source = start.source,
+                eventTimeUptimeMs = eventTimeUptimeMs
+            )
+            nativeTrackpadGestureHandled = true
+            return true
+        }
+        nativeTrackpadGestureAtMs = now
+        nativeTrackpadGestureHandled = true
+
+        when (direction) {
+            NativeTrackpadSwipeDirection.UP -> {
+                val third = TrackpadCoordinateMapper.third(start.x, start.xRange)
+                Log.d(
+                    TRACKPAD_DEBUG_TAG,
+                    "Native swipe accepted[$phase]: direction=UP startX=${start.x}, startY=${start.y}, x=$x, y=$y, dx=$deltaX, dy=$deltaY, duration=${durationMs}ms, velocity=$upVelocity, xRange=${start.xRange.min}..${start.xRange.max}, third=$third"
+                )
+                KeyboardEventTracker.notifySyntheticGestureKeyEvent(
+                    provider = SettingsManager.TRACKPAD_PROVIDER_NATIVE_IME,
+                    origin = start.origin,
+                    phase = phase,
+                    action = start.actionName,
+                    direction = direction.name.lowercase(),
+                    outcome = "accepted_suggestion_$third",
+                    startX = start.x,
+                    startY = start.y,
+                    x = x,
+                    y = y,
+                    deltaX = deltaX,
+                    deltaY = deltaY,
+                    threshold = suggestionThreshold,
+                    deviceId = start.deviceId,
+                    source = start.source,
+                    eventTimeUptimeMs = eventTimeUptimeMs
+                )
+                acceptSuggestionAtIndex(third)
+            }
+            NativeTrackpadSwipeDirection.LEFT -> {
+                Log.d(
+                    TRACKPAD_DEBUG_TAG,
+                    "Native swipe accepted[$phase]: direction=LEFT startX=${start.x}, startY=${start.y}, x=$x, y=$y, dx=$deltaX, dy=$deltaY, duration=${durationMs}ms, velocity=$leftVelocity"
+                )
+                KeyboardEventTracker.notifySyntheticGestureKeyEvent(
+                    provider = SettingsManager.TRACKPAD_PROVIDER_NATIVE_IME,
+                    origin = start.origin,
+                    phase = phase,
+                    action = start.actionName,
+                    direction = direction.name.lowercase(),
+                    outcome = "accepted_delete",
+                    startX = start.x,
+                    startY = start.y,
+                    x = x,
+                    y = y,
+                    deltaX = deltaX,
+                    deltaY = deltaY,
+                    threshold = deleteThreshold,
+                    deviceId = start.deviceId,
+                    source = start.source,
+                    eventTimeUptimeMs = eventTimeUptimeMs
+                )
+                deleteWordFromNativeTrackpadSwipe()
+            }
+        }
+        return true
+    }
+
+    private fun nativeImeTrackpadSuggestionSwipeThreshold(): Float {
+        return SettingsManager.getTrackpadSuggestionSwipeThreshold(this)
+    }
+
+    private fun nativeImeTrackpadDeleteSwipeThreshold(): Float {
+        return SettingsManager.getTrackpadDeleteSwipeThreshold(this)
+    }
+
+    private fun nativeImeTrackpadAxisRange(event: MotionEvent, axis: Int): TrackpadAxisRange {
+        val inputDevice = InputDevice.getDevice(event.deviceId)
+        val motionRange = inputDevice?.getMotionRange(axis, event.source)
+            ?: inputDevice?.getMotionRange(axis)
+        val detectedRange = motionRange?.let { TrackpadAxisRange(it.min, it.max) }
+        if (detectedRange?.isValid == true) {
+            return detectedRange
+        }
+
+        val fallbackMax = when (axis) {
+            MotionEvent.AXIS_X -> trackpadDecorMotionView?.width?.takeIf { it > 0 }
+                ?: resources.displayMetrics.widthPixels
+            MotionEvent.AXIS_Y -> trackpadDecorMotionView?.height?.takeIf { it > 0 }
+                ?: resources.displayMetrics.heightPixels
+            else -> 1
+        }.toFloat()
+        return TrackpadAxisRange(0f, fallbackMax.coerceAtLeast(1f))
+    }
+
+    private fun motionActionName(action: Int): String {
+        return when (action) {
+            MotionEvent.ACTION_DOWN -> "ACTION_DOWN"
+            MotionEvent.ACTION_UP -> "ACTION_UP"
+            MotionEvent.ACTION_MOVE -> "ACTION_MOVE"
+            MotionEvent.ACTION_CANCEL -> "ACTION_CANCEL"
+            MotionEvent.ACTION_SCROLL -> "ACTION_SCROLL"
+            else -> "ACTION_$action"
+        }
+    }
+
+    private fun deleteWordFromNativeTrackpadSwipe() {
+        prefixless.clear()
+        val ic = currentInputConnection
+        if (ic == null) {
+            Log.w(TRACKPAD_DEBUG_TAG, "Native swipe-to-delete ignored: no InputConnection")
+            return
+        }
+        interruptSpeechForEdit()
+        hangul.finish(ic)
+        if (TextSelectionHelper.deleteLastWord(ic)) {
+            Log.d(TRACKPAD_DEBUG_TAG, "Native swipe-to-delete deleted previous word")
+        } else {
+            Log.d(TRACKPAD_DEBUG_TAG, "Native swipe-to-delete found nothing to delete")
+        }
+    }
+
+    private fun acceptSuggestionAtIndex(third: Int) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val session = trackpadSession
+            val editor = editorSession
+            val range = editor?.suggestion
+            val revision = Privacy.generation
+            uiHandler.post {
+                if (session === trackpadSession && editor === editorSession && range === editor?.suggestion && revision == Privacy.generation) {
+                    acceptSuggestionAtIndex(third)
+                }
+            }
+            return
+        }
+        if (Privacy.restoring || editorSession?.current() != true) return
+        languageSwitch.interrupt()
+        hangulTaps.interrupt()
+        if (directBootLocked || !inputContextState.isReallyEditable || shouldDisableSmartFeatures ||
+            isSpeechRecognitionActive || symPage != 0
+        ) return
+        val ic = otherInputConnection() ?: return
+        if (editorSession?.suggestion?.matches(ic) != true) return
+        val visibleSuggestions = visibleSuggestionStrings()
+
+        // Allow gesture only when suggestions bar should be visible/usable
+        val addWordCandidate = if (editorSession?.canRecord() == true && !inputContextState.shouldDisablePersonalizedLearning &&
+            SettingsManager.getSuggestionsAddWordButtonEnabled(this)
+        ) {
+            suggestionController.pendingAddWord()
+        } else {
+            null
+        }
+        val addWordGestureEnabled = SettingsManager.getTrackpadGestureAddWordEnabled(this)
+        val canAddWordByGesture = TrackpadAddWordGesturePolicy.canAddWordByGesture(
+            third = third,
+            addWordGestureEnabled = addWordGestureEnabled,
+            fullWidthWhenAddOnlyEnabled = SettingsManager.getTrackpadGestureAddWordFullWidthEnabled(this),
+            addWordCandidate = addWordCandidate,
+            visibleSuggestions = visibleSuggestions
+        )
+        val allowGesture =
+            (visibleSuggestions.isNotEmpty() || canAddWordByGesture) &&
+            rocks.pkb.plektra.KeyboardBarConfiguration.read(this)
+            .presentation(SettingsManager.getSlimModeActive(this)).suggestions
+        if (!allowGesture) {
+            Log.d(
+                TAG,
+                "Trackpad gesture ignored: bar not visible/usable (sym=$symPage, suggestions=${visibleSuggestions.size})"
+            )
+            return
+        }
+
+        // Map third to suggestion index based on FullSuggestionsBar slot layout
+        // slots[0] = left = suggestions[2]
+        // slots[1] = center = suggestions[0]
+        // slots[2] = right = suggestions[1]
+        val suggestionIndex = when (third) {
+            0 -> 2  // Left third → suggestions[2]
+            1 -> 0  // Center third → suggestions[0]
+            2 -> 1  // Right third → suggestions[1]
+            else -> return
+        }
+
+        val suggestion = visibleSuggestions.getOrNull(suggestionIndex)
+        if (!canAddWordByGesture && suggestion == null) {
+            Log.d(TAG, "No suggestion at index $suggestionIndex (third=$third)")
+            return
+        }
+
+        // A swipe over an empty slot must not release a modifier or change the
+        // next key-up. Resolve and commit the accepted slot in the same editor turn.
+        if (shiftLayerLatched || altModifierLayerLatched) {
+            shiftLayerLatched = false
+            altModifierLayerLatched = false
+            modifierStateBeforeHold?.let { modifierStateController.restoreLogicalState(it) }
+            modifierStateBeforeHold = null
+        }
+        variationInteractedDuringHold = true
+        if (canAddWordByGesture && addWordCandidate != null) {
+            val editor = editorSession ?: return
+            val target = editor.suggestion ?: return
+            if (!editor.canRecord() || !target.matches(ic) || target.word()?.text != addWordCandidate) return
+            editor.suggestion = null
+            candidatesBarController.flashSuggestionSlot(2)
+            suggestionController.addUserWord(addWordCandidate)
+            suggestionController.clearPendingAddWord()
+            if (!target.live()) return
+            if (SettingsManager.getAutoSpaceAfterSuggestion(this) && target.matches(ic)) {
+                AddWordCommitHelper.commitAutoSpaceAfterAddWord(ic)
+            }
+            updateStatusBarText()
+            NotificationHelper.triggerHapticFeedback(this)
+        } else if (suggestion != null) {
+            candidatesBarController.flashSuggestionSlot(suggestionIndex)
+
+            Log.d(TAG, "Accepting suggestion from third=$third (index=$suggestionIndex)")
+
+            val committed = rocks.pkb.plektra.inputmethod.suggestions.SuggestionButtonHandler.commitSuggestion(
+                context = this,
+                inputConnection = ic,
+                suggestion = suggestion,
+                shouldDisableAutoCapitalize = shouldDisableAutoCapitalize
+            )
+            if (!committed) return
+            if (shiftOneShot) {
+                modifierStateController.consumeShiftOneShot()
+            }
+
+            // Reset the tracker only after a confirmed edit.
+            // The cursor debounce can cause tracker to be out of sync when user types quickly after accepting
+            suggestionController.onContextReset()
+            NotificationHelper.triggerHapticFeedback(this)
+            Log.d(TAG, "Suggestion committed=$committed")
+        }
+    }
+
+    private data class NativeTrackpadGestureStart(
+        val editor: InputConnection?,
+        val x: Float,
+        val y: Float,
+        val xRange: TrackpadAxisRange,
+        val origin: String,
+        val actionName: String,
+        val deviceId: Int,
+        val source: Int,
+        val eventTimeUptimeMs: Long
+    )
+
+    private enum class NativeTrackpadSwipeDirection {
+        UP,
+        LEFT
+    }
+}
+
+/** Resolve labels without replacing the view's window or input context. */
+internal val Context.imeStrings: android.content.res.Resources
+    get() = (this as? PhysicalKeyboardInputMethodService)?.displayContext?.resources ?: resources

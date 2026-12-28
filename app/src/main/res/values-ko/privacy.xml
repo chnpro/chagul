@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_notice">일반 입력란을 사용하는 동안 새로 복사한 텍스트를 이 기기에 기록할까요? 새 설치에서는 고정하지 않은 항목을 24시간 보관합니다. 민감 표시 항목은 기본적으로 저장하지 않고, 같은 내용이 이미 있으면 삭제합니다. 앱이 비밀번호에 민감 표시를 하지 않을 수 있습니다. 기존 보관 설정은 유지됩니다. 고급 설정에서 보관 기간 변경, 기록 중단, 삭제가 가능합니다. 꺼도 기존 항목은 만료될 때까지 남으며 일반 붙여넣기는 계속 사용할 수 있습니다.</string>
+    <string name="history_current">%1$s %2$s</string>
+    <string name="history_until_deleted">일반 항목은 삭제할 때까지 보관합니다.</string>
+    <string name="history_normal_for">일반 항목은 %1$s 보관합니다.</string>
+    <string name="history_sensitive_off">민감 표시 항목은 저장하지 않습니다.</string>
+    <string name="history_sensitive_for">민감 표시 항목은 %1$s 보관합니다.</string>
+    <plurals name="history_hours">
+        <item quantity="other">%1$d시간</item>
+    </plurals>
+    <plurals name="history_minutes">
+        <item quantity="other">%1$d분</item>
+    </plurals>
+    <string name="history_enable">기록 켜기</string>
+    <string name="history_skip">건너뛰고 꺼 두기</string>
+    <string name="history_off">기록 꺼짐</string>
+    <string name="history_never">저장 안 함</string>
+    <string name="history_delete_notice">여기서 삭제하면 앱 기록만 지워집니다. 키보드에서 지우면 보이지 않는 항목을 포함해 고정하지 않은 기록이 삭제되고 Android 클립보드도 비워집니다. 최근 사용 목록은 일반 입력란에서 입력에 성공했을 때 별도로 저장됩니다.</string>
+    <string name="history_clear_regular">고정하지 않은 클립보드 기록 삭제</string>
+    <string name="history_clear_pinned">고정 항목을 포함한 모든 클립보드 기록 삭제</string>
+    <string name="clear_recents_notice">최근 이모지·기호·카오모지 삭제</string>
+    <string name="learning_notice">사전 추천을 켜도 사용할 기본 사전이 없으면 기기에 등록한 단어만 표시될 수 있습니다. 개인화와 자동 학습은 이 설치에서 각각 선택해야 합니다. 이전 선택을 확인할 수 없으면 다시 켜세요. 둘 중 하나를 끄면 아직 학습하지 않은 단어의 임시 횟수만 지워집니다. 저장한 단어, 학습 제외 목록, 다음 단어 기록은 남습니다.</string>
+    <string name="zip_notice">암호화하지 않은 ZIP에 설정·배열, 개인 사전과 학습 단어, 학습 제외 목록, 단축문자, 메모, 키 보정, 테마 사진, 사용자 효과음과 추가 사전이 포함될 수 있습니다. 안전한 곳에 보관하세요. 클립보드 기록, 최근 사용, 미학습·다음 단어 DB, 연습 세션, 음성 키와 통계, 설치별 권한·동의는 제외됩니다. 개인 자료가 섞인 설정은 자동 백업과 기기 이전에서 빠지므로 옮기려면 이 ZIP을 사용하세요.</string>
+    <string name="restore_supported_items">지원 항목 복원</string>
+    <string name="restore_group_words">사전 단어 또는 학습 제외 목록</string>
+    <string name="restore_group_notes">메모</string>
+    <string name="restore_group_layouts">배열 또는 키 매핑</string>
+    <string name="restore_group_dictionaries">사전 파일 또는 참조</string>
+    <string name="restore_group_photos">테마 이미지</string>
+    <string name="restore_inventory">검사한 ZIP에 설정 %1$d개와 자료 파일 %2$d개가 있습니다. 지원하는 항목만 적용합니다.</string>
+    <string name="restore_overwrite">전체 복원과 부분 복원 모두 기존 설정·개인 자료·파일을 덮어쓸 수 있습니다. 부분 복원은 파일에 있는 지원 항목을 모두 적용하며 개별 선택 기능은 없습니다. 누락된 설정은 대체로 유지합니다. 전체 복원은 아래에 안내된 누락 언어 전환·배열 선택도 초기화합니다. 단축문자 목록을 가져오면 관련 옵션이 초기화될 수 있습니다. 설치별 권한은 이전되지 않습니다. 기록·학습·음성은 다시 확인해야 할 수 있습니다. 취소하면 변경되지 않습니다.</string>
+    <string name="debug_review">공유 전 보고서 확인</string>
+    <string name="debug_notice">기기·버전, 일부 설정, 시각과 선택한 동작·추천 메타데이터를 아래에서 확인하세요. 닫으면 공유가 취소됩니다.</string>
+    <string name="voice_system">받아쓰기를 시작하면 Android의 시스템 인식기가 음성을 처리합니다. 챠글은 입력 언어와 기기 언어를 모두 쓸 수 없으면 언어를 지정하지 않습니다. 인식기는 네트워크를 사용할 수 있습니다.</string>
+    <string name="voice_futo">음성 입력을 시작하면 FUTO 키보드로 전환합니다. FUTO가 마이크를 제어하고 이 입력란에 결과를 입력합니다. 처리와 취소는 해당 앱에서 관리합니다.</string>
+    <string name="voice_limits">확인 후 다시 시작하면 이 방식을 사용합니다. 여기서 취소하면 전송하지 않습니다. 이 키보드에서 받아쓰는 중에는 뒤로 또는 Esc로 취소하세요. 이미 전송한 자료는 회수할 수 없습니다. 오프라인 동작, 원격 삭제와 보관 기간은 보장되지 않습니다.</string>
+    <string name="voice_confirm">이 방식 확인</string>
+    <string name="voice_key_notice">저장된 키와 이전 음성 사용 통계를 여기서 삭제할 수 있습니다. 이 기기에서만 삭제되며 되돌릴 수 없습니다.</string>
+    <string name="lookup_notice">사전 또는 배열 설정에서 파일을 직접 가져오세요. 이 버전에서는 온라인 목록 조회와 다운로드를 지원하지 않습니다.</string>
+    <string name="dictionary_offline">내장되거나 설치된 기본 사전이 없습니다. 일반 입력과 개인 사전을 사용하거나 파일을 직접 가져올 수 있습니다. 이 버전에서는 온라인 목록 조회와 사전 다운로드를 지원하지 않습니다.</string>
+    <string name="unavailable_label">%1$s (자료 없음)</string>
+    <string name="training_word_missing">단어 목록이 없어 자료가 있는 연습만 시작할 수 있습니다.</string>
+    <string name="training_notice">이 앱의 연습 세션에서만 과제와 입력 문구, 수정 내용, 터치 좌표, 키 입력, 시간, 배열, 기기와 자세 정보를 수집합니다. JSON 파일은 앱 내부 typing-training 폴더에 저장합니다. 아래에서 하나씩 또는 모두 삭제하세요. 키 보정은 별도로 초기화합니다. 내보낸 사본은 따로 삭제해야 합니다.</string>
+    <string name="training_clear">모든 연습 세션 삭제</string>
+    <string name="training_delete_confirm">저장한 세션 %1$d개를 삭제할까요? 키 보정과 내보낸 사본은 유지됩니다.</string>
+    <string name="training_delete_error">일부 세션을 삭제하지 못했습니다. 목록을 확인하세요.</string>
+    <string name="about_privacy_guide">개인정보 안내</string>
+    <string name="about_licenses">고지 및 라이선스</string>
+    <string name="about_document_error">문서를 열 수 없습니다.</string>
+    <string name="about_changes">chnpro가 한국어 입력에 맞춰 만든 독립 수정판으로 Plektra 공식 배포판과 별개입니다. 2026년 12월 23~26일에 이름과 아이콘, 한글 입력, 기록 설정, 복원 보호와 고지를 수정했습니다.</string>
+    <string name="calibration_legacy_notice">원래 단어 목록이 필요한 옛 기록은 목록이 없으면 재현할 수 없습니다. 새로 측정된 프로필만 갱신합니다.</string>
+    <string name="calibration_unchanged">보정값을 변경하지 않았습니다. 사용할 수 있는 터치 기록이 있는지, 기존 프로필을 읽을 수 있는지 확인하세요.</string>
+    <string name="voice_unavailable">이 버전에서는 OpenAI와 OpenRouter에 연결하지 않습니다. 받아쓰려면 Android 또는 FUTO를 선택하세요.</string>
+    <string name="voice_revoke">음성 입력 확인 철회</string>
+    <string name="voice_remove_saved_key">저장된 %1$s 키 삭제</string>
+    <string name="voice_remove_usage">이전 음성 사용 통계 삭제</string>
+</resources>

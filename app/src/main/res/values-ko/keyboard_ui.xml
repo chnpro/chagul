@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 실제 키보드 -->
+    <string name="change_keyboard_button">키보드 변경</string>
+    <string name="clipboard_clear_all">고정 제외·시스템 지우기</string>
+    <string name="clipboard_clear_failed">클립보드 기록을 지우지 못했습니다.</string>
+    <string name="clipboard_delete">삭제</string>
+    <string name="clipboard_delete_failed">항목을 삭제하지 못했습니다.</string>
+    <string name="clipboard_empty_state">클립보드 기록이 없습니다.</string>
+    <string name="clipboard_error_state">클립보드 기록을 불러오지 못했습니다. 다시 열어 보세요.</string>
+    <string name="clipboard_history_title">클립보드 기록</string>
+    <string name="clipboard_loading_state">클립보드 기록 불러오는 중…</string>
+    <string name="clipboard_locked_state">잠금 상태이거나 보호된 입력란에서는 클립보드 기록을 사용할 수 없습니다.</string>
+    <string name="clipboard_pin">고정</string>
+    <string name="clipboard_pin_failed">항목을 고정하거나 고정 해제하지 못했습니다.</string>
+    <string name="clipboard_save_failed">복사한 텍스트를 클립보드 기록에 저장하지 못했습니다.</string>
+    <string name="clipboard_sensitive_preview">••••••••, 민감한 내용 — 탭하여 붙여넣기</string>
+    <string name="clipboard_system_clear_failed">시스템 클립보드를 지우지 못했습니다.</string>
+    <string name="clipboard_unpin">고정 해제</string>
+    <string name="emoji_category_recents">최근 사용</string>
+    <string name="emoji_picker_return_to_keyboard">키보드로 돌아가기</string>
+    <string name="software_keyboard_accessibility_backspace">백스페이스</string>
+    <string name="software_keyboard_accessibility_comma">쉼표</string>
+    <string name="software_keyboard_accessibility_control">컨트롤</string>
+    <string name="software_keyboard_accessibility_disabled">사용할 수 없음</string>
+    <string name="software_keyboard_accessibility_full_keyboard">전체 키보드</string>
+    <string name="software_keyboard_accessibility_language_switch">입력 언어 전환</string>
+    <string name="software_keyboard_accessibility_period">마침표</string>
+    <string name="software_keyboard_accessibility_pressed">눌림</string>
+    <string name="software_keyboard_accessibility_selected">선택됨</string>
+    <string name="software_keyboard_accessibility_space">스페이스바</string>
+    <string name="software_keyboard_accessibility_symbols">기호</string>
+    <string name="software_keyboard_accessibility_unknown_key">키보드 키</string>
+    <string name="software_keyboard_keypad_button_description">화면 키패드 열기</string>
+    <string name="status_bar_button_clipboard_state_empty">비어 있음</string>
+    <string name="status_bar_button_clipboard_state_items">항목 %1$d개</string>
+    <string name="status_bar_button_close_menu_description">빠른 동작 닫기</string>
+    <string name="swipe_to_move_cursor">밀어서 커서 이동</string>
+    <string name="sym_customization_button">SYM 레이어 맞춤 설정</string>
+    <string name="sym_navigation_key_content_description">%1$s 키로 페이지 이동(%2$s). 사용자 매핑 · %3$s</string>
+    <string name="clipboard_partial_state">읽지 못한 항목이 있습니다. 기록을 다시 열어 보세요.</string>
+
+    <string name="software_keyboard_accessibility_alt">알트</string>
+    <string name="software_keyboard_accessibility_enter">엔터</string>
+    <string name="software_keyboard_accessibility_shift">시프트</string>
+</resources>

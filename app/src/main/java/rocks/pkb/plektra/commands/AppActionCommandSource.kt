@@ -1,0 +1,152 @@
+package rocks.pkb.plektra.commands
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+
+class AppActionCommandSource : CommandSource {
+    override val id = CommandSourceId.AppActions
+
+    override fun getCommands(context: Context): List<CommandTarget> = available(context, null)
+
+    internal fun resolve(context: Context, commandId: String) = available(context, commandId).firstOrNull()
+
+    internal fun available(
+        context: Context,
+        commandId: String?,
+        active: () -> Boolean = { true },
+        incomplete: () -> Unit = {}
+    ): List<CommandTarget> {
+        return listOf(
+            context.appIntentCommand(
+                id = COMMAND_SEARCH,
+                label = "Niagara Search",
+                subtitle = "Niagara Launcher",
+                uri = "niagara://search",
+                packageName = NIAGARA_PACKAGE,
+                tokens = listOf("Niagara", "Search", "Launcher")
+            ),
+            context.appIntentCommand(
+                id = COMMAND_AGENDA,
+                label = "Niagara Agenda",
+                subtitle = "Niagara Launcher",
+                uri = "niagara://agenda",
+                packageName = NIAGARA_PACKAGE,
+                tokens = listOf("Niagara", "Agenda", "Calendar")
+            ),
+            context.appIntentCommand(
+                id = "tasker.select_task",
+                label = "Tasker Select Task",
+                subtitle = "Tasker",
+                action = "net.dinglisch.android.tasker.ACTION_TASK_SELECT",
+                packageName = TASKER_PACKAGE,
+                tokens = listOf("Tasker", "Task", "Select")
+            ),
+            context.appIntentCommand(
+                id = "tasker.preferences",
+                label = "Tasker Preferences",
+                subtitle = "Tasker",
+                action = "net.dinglisch.android.tasker.ACTION_OPEN_PREFS",
+                packageName = TASKER_PACKAGE,
+                tokens = listOf("Tasker", "Preferences", "Settings")
+            ),
+            context.appIntentCommand(
+                id = "tasker.create_shortcut",
+                label = "Tasker Create Shortcut",
+                subtitle = "Tasker",
+                action = Intent.ACTION_CREATE_SHORTCUT,
+                packageName = TASKER_PACKAGE,
+                tokens = listOf("Tasker", "Shortcut")
+            ),
+            context.appIntentCommand(
+                id = "homeassistant.navigate",
+                label = "Home Assistant Navigate",
+                subtitle = "Home Assistant",
+                uri = "homeassistant://navigate",
+                packageName = HOME_ASSISTANT_PACKAGE,
+                tokens = listOf("Home Assistant", "Navigate", "Dashboard")
+            ),
+            context.appIntentCommand(
+                id = "homeassistant.assist",
+                label = "Home Assistant Assist",
+                subtitle = "Home Assistant",
+                action = Intent.ACTION_ASSIST,
+                packageName = HOME_ASSISTANT_PACKAGE,
+                tokens = listOf("Home Assistant", "Assist", "Voice")
+            ),
+            context.appIntentCommand(
+                id = "homeassistant.voice_command",
+                label = "Home Assistant Voice Command",
+                subtitle = "Home Assistant",
+                action = Intent.ACTION_VOICE_COMMAND,
+                packageName = HOME_ASSISTANT_PACKAGE,
+                tokens = listOf("Home Assistant", "Voice", "Command")
+            )
+        ).filter {
+            (commandId == null || commandId == it.id) && active() && context.canResolve(it.launch, incomplete)
+        }
+            .map { command ->
+                if (!active()) return emptyList()
+                val spec = command.launch as CommandLaunchSpec.IntentUri
+                command.copy(icon = CommandIcon.DrawableIcon(spec.packageName?.let { context.appIcon(it) }))
+            }
+    }
+
+    private fun Context.appIntentCommand(
+        id: String,
+        label: String,
+        subtitle: String,
+        uri: String? = null,
+        action: String = Intent.ACTION_VIEW,
+        packageName: String,
+        tokens: List<String>
+    ): CommandTarget {
+        return CommandTarget(
+            id = id,
+            source = this@AppActionCommandSource.id,
+            kind = CommandKind.AppAction,
+            label = label,
+            subtitle = subtitle,
+            launch = CommandLaunchSpec.IntentUri(
+                action = action,
+                data = uri,
+                packageName = packageName,
+                categories = if (uri != null) listOf(Intent.CATEGORY_BROWSABLE) else emptyList()
+            ),
+            capabilities = setOf(
+                CommandCapability.SendsIntent,
+                CommandCapability.RequiresInstalledPackage
+            ),
+            defaultSurfaces = setOf(CommandSurface.AssignedKey, CommandSurface.QuickLauncher, CommandSurface.NavMode),
+            searchTokens = tokens
+        )
+    }
+
+    private fun Context.canResolve(launch: CommandLaunchSpec, incomplete: () -> Unit): Boolean {
+        val spec = launch as? CommandLaunchSpec.IntentUri ?: return false
+        val intent = Intent(spec.action, spec.data?.let(Uri::parse)).apply {
+            spec.packageName?.let(::setPackage)
+            spec.categories.forEach(::addCategory)
+        }
+        return try {
+            intent.resolveActivity(packageManager) != null
+        } catch (_: RuntimeException) {
+            incomplete()
+            false
+        }
+    }
+
+    private fun Context.appIcon(packageName: String) = try {
+        packageManager.getApplicationIcon(packageName)
+    } catch (_: Exception) {
+        null
+    }
+
+    companion object {
+        const val NIAGARA_PACKAGE = "bitpit.launcher"
+        const val TASKER_PACKAGE = "net.dinglisch.android.taskerm"
+        const val HOME_ASSISTANT_PACKAGE = "io.homeassistant.companion.android"
+        const val COMMAND_SEARCH = "niagara.search"
+        const val COMMAND_AGENDA = "niagara.agenda"
+    }
+}

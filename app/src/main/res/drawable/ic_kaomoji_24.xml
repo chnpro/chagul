@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2026-12-27 Chagul private review · OpenAI Codex · E01
+Chagul proposal adapted from the 8-5-12 Ideas.java drawings and new geometry.
+No font input. 괄호·표정 곡선, 1.8 둥근 획
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M5.5,4 Q-1.1,12 5.5,20 M18.5,4 Q25.1,12 18.5,20 M7.3,11 Q8.9,7.1 10.5,11 M13.5,11 Q15.1,7.1 16.7,11 M9.4,14.6 Q12,17.7 14.6,14.6" />
+</vector>

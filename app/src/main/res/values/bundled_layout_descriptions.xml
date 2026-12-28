@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bundled_layout_description_cyrillic_translite">Cyrillic transliteration layout</string>
+    <string name="bundled_layout_description_arabic">Arabic keyboard layout (Unihertz Titan 2)</string>
+    <string name="bundled_layout_description_azerty">French AZERTY keyboard layout</string>
+    <string name="bundled_layout_description_bulgarian_phonetic">Bulgarian phonetic keyboard layout (Latin to Cyrillic)</string>
+    <string name="bundled_layout_description_bulgarian_phonetic_traditional">Standard Bulgarian phonetic traditional mapping (Cyrillic-first).</string>
+    <string name="bundled_layout_description_german_multitap_qwertz">QWERTZ layout with multi-tap access to German umlauts and Eszett.</string>
+    <string name="bundled_layout_description_greek">Modern Greek keyboard layout (Polytonic)</string>
+    <string name="bundled_layout_description_korean_dubeolsik">Standard Korean two-set layout (Dubeolsik). Shift selects ㅃ, ㅉ, ㄸ, ㄲ, ㅆ, ㅒ and ㅖ.</string>
+    <string name="bundled_layout_description_norwegian_multitap_qwerty">QWERTY layout with multi-tap access to Norwegian letters.</string>
+    <string name="bundled_layout_description_qwertz">German/Austrian/Swiss QWERTZ keyboard layout (Z and Y swapped compared to QWERTY)</string>
+    <string name="bundled_layout_description_russian_jcuken">Compact Russian JCUKEN-inspired layout for physical keyboards; optimized for familiarity and reduced travel on constrained key grids.</string>
+    <string name="bundled_layout_description_russian_standard">Standard Russian ЙЦУКЕН layout with multi-tap for additional letters on compact keyboards.</string>
+    <string name="bundled_layout_description_russian_translit">Cyrillic-first multi-tap layout based on Latin key positions.</string>
+    <string name="bundled_layout_description_serbian_cyrillic">Cyrillic layout for Serbian on QWERTY keyboard</string>
+    <string name="bundled_layout_description_turkish_multitap">QWERTY-based Turkish layout with multi-tap access to Turkish-specific letters.</string>
+    <string name="bundled_layout_description_ukrainian">Multi-tap Ukrainian keyboard layout</string>
+    <string name="bundled_layout_description_uyghur">Uyghur PC layout. Q25 shortcuts: Shift+M ئ, Alt+N ،, Alt+V ؟, Alt+J ؛. Other Alt keys keep the device\'s numbers and symbols.</string>
+    <string name="bundled_layout_description_vietnamese_telex_qwerty">Bố cục QWERTY với bộ gõ TELEX tiếng Việt nhập liệu trực tiếp khi đang gõ. / QWERTY layout with Vietnamese TELEX live composition input mode.</string>
+</resources>

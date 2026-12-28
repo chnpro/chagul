@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Positive list only. Mixed preferences, DBs, grants and device storage stay local. -->
+<full-backup-content>
+    <include domain="file" path="keyboard_layouts"/>
+    <exclude domain="file" path="keyboard_layouts/settings-staging"/>
+    <include domain="file" path="locale_layout_mapping.json"/>
+    <include domain="file" path="ctrl_key_mappings.json"/>
+    <include domain="file" path="variations.json"/>
+</full-backup-content>

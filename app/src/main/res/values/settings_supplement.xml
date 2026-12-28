@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="keyboard_switching_shortcut_search_title">Temporary on-screen keyboard toggle shortcut</string>
+    <string name="kw_main_nav_mode">navigation mode</string>
+    <string name="kw_keyboard_switching_shortcut">configure navigation mode key mappings</string>
+    <string name="kw_hangul_double_tap">double-tap Korean keys</string>
+    <string name="kw_snippets_manage">add space after replacement</string>
+    <string name="kw_auto_replace">automatic correction</string>
+    <string name="kw_user_dictionary">personal dictionary</string>
+    <string name="kw_speech_credentials">API key</string>
+    <string name="user_dict_clear_input">Clear input</string>
+    <string name="input_language_unknown">Unknown</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w19c_corner_help">Kontur direkt am Displayrand vergleichen. Änderungen sind zunächst nur in der Vorschau sichtbar und werden erst beim Anwenden gespeichert.</string>
+    <string name="w19c_corner_keyboard">Echte Tastatur statt grauer Fläche</string>
+    <string name="w19c_corner_test">Testfeld für die Tastatur</string>
+    <string name="w19c_corner_size">Eckgröße</string>
+    <string name="w19c_corner_offset">Versatz (− außen / + innen)</string>
+    <string name="w19c_corner_squircle">Squircle (0 = Kreis)</string>
+    <string name="w19c_corner_x">X-Versatz (− links / + rechts)</string>
+    <string name="w19c_corner_y">Y-Versatz (− oben / + unten)</string>
+    <string name="w19c_corner_reset">Zurücksetzen</string>
+    <string name="w19c_corner_saved">Für den T2E-Modus gespeichert</string>
+    <string name="w19c_corner_step_decrease">%1$s verringern</string>
+    <string name="w19c_corner_step_increase">%1$s erhöhen</string>
+</resources>

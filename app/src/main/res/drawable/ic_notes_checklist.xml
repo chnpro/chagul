@@ -1,0 +1,15 @@
+<!--
+    Google Material Symbols, outlined. Apache License 2.0.
+    https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/android/checklist/materialsymbolsoutlined/checklist_24px.xml
+    SHA-256 c22bf5c923cf6e089b9fb38071732543d1e2e3877e83e55c2b43234b936d7826
+    https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/android/check_box_outline_blank/materialsymbolsoutlined/check_box_outline_blank_24px.xml
+    SHA-256 2ed145bf1c364f6fbff8a66f44da3ecfb83f6025eaf10526548f7ad3cb9932a5
+    Changed for Chagul on 2026-12-27. Replace lower check with an open box centered at (264,640), scales 0.45 and 0.375.
+    Converted viewport 960 to 24. Use the app's fill and external color instead of source tint.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000"
+        android:pathData="M5.55,11L2,7.45L3.4,6.05L5.525,8.175L9.775,3.925L11.175,5.35L5.55,11ZM3.45,20.05Q3.07875,20.05 2.814375,19.785625Q2.55,19.52125 2.55,19.15L2.55,12.85Q2.55,12.47875 2.814375,12.214375Q3.07875,11.95 3.45,11.95L9.75,11.95Q10.12125,11.95 10.385625,12.214375Q10.65,12.47875 10.65,12.85L10.65,19.15Q10.65,19.52125 10.385625,19.785625Q10.12125,20.05 9.75,20.05L3.45,20.05ZM3.975,18.625L9.225,18.625Q9.225,18.625 9.225,18.625Q9.225,18.625 9.225,18.625L9.225,13.375Q9.225,13.375 9.225,13.375Q9.225,13.375 9.225,13.375L3.975,13.375Q3.975,13.375 3.975,13.375Q3.975,13.375 3.975,13.375L3.975,18.625Q3.975,18.625 3.975,18.625Q3.975,18.625 3.975,18.625ZM13,17L13,15L22,15L22,17L13,17ZM13,9L13,7L22,7L22,9L13,9Z" />
+</vector>

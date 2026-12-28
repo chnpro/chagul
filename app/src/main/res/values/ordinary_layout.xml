@@ -1,0 +1,26 @@
+<resources>
+    <string name="ordinary_title">Layout for regular typing</string>
+    <string name="ordinary_follow">Follow input language</string>
+    <string name="ordinary_follow_info">When you switch languages, both keyboards use the layout for the selected input style.</string>
+    <string name="ordinary_fix">Fix a layout</string>
+    <string name="ordinary_fix_info">Both keyboards keep the chosen layout when you switch languages.</string>
+    <string name="ordinary_legacy">Your physical and on-screen keyboards may use different layouts. Choose how you want to type.</string>
+    <string name="ordinary_inherited">Using automatic layout mapping</string>
+    <string name="ordinary_previous">Use previous settings</string>
+    <string name="ordinary_pinned">Fixed to %1$s</string>
+    <string name="ordinary_user_layout">%1$s (custom)</string>
+    <string name="ordinary_unavailable">%1$s is unavailable. Previous settings apply. Check your layout.</string>
+    <string name="ordinary_unknown">Current input language unavailable.</string>
+    <string name="ordinary_current">Current %1$s · %2$s</string>
+    <string name="ordinary_preview">After selection · %1$s</string>
+    <string name="ordinary_scope">Applies to regular typing only. The lock screen and special fields use previous settings.</string>
+    <string name="ordinary_jamo">EN · Fixed to Dubeolsik\nR and K type ㄱㅏ separately. With the standard Korean Dubeolsik style, they compose 가.</string>
+    <string name="ordinary_latin">KO · Fixed to QWERTY\nR and K type Latin letters rk even when Korean is selected.</string>
+    <string name="ordinary_custom">Custom layouts do not use built-in Korean composition. On-screen keys depend on supported scripts and keyboard shape.</string>
+    <string name="ordinary_restore_scope">This backup has no regular typing layout choice. Partial keeps your choice. Full clears it so you can choose again in Input Languages.</string>
+    <string name="ordinary_restore_partial">Partial · Remove key</string>
+    <string name="ordinary_restore_full">Full · Remove key</string>
+    <string name="ordinary_error">Cannot verify the layout. Your previous choice is unchanged.</string>
+    <string name="ordinary_keywords">regular typing, fixed layout, follow input language, automatic layout mapping</string>
+    <string name="ordinary_compat">Previous settings · Automatic layout mapping</string>
+</resources>

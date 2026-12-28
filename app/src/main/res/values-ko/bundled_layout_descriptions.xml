@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bundled_layout_description_cyrillic_translite">키릴 문자로 음역하는 배열입니다.</string>
+    <string name="bundled_layout_description_arabic">Unihertz Titan 2용 아랍어 배열입니다.</string>
+    <string name="bundled_layout_description_azerty">프랑스어 AZERTY 배열입니다.</string>
+    <string name="bundled_layout_description_bulgarian_phonetic">라틴 문자 키에 키릴 문자를 대응시킨 불가리아어 발음 기반 배열입니다.</string>
+    <string name="bundled_layout_description_bulgarian_phonetic_traditional">키릴 문자를 우선하는 불가리아어 표준 전통 발음 배열입니다.</string>
+    <string name="bundled_layout_description_german_multitap_qwertz">멀티탭으로 독일어 움라우트와 에스체트(ß)를 입력하는 QWERTZ 배열입니다.</string>
+    <string name="bundled_layout_description_greek">현대 그리스어 다중 악센트(Polytonic) 배열입니다.</string>
+    <string name="bundled_layout_description_korean_dubeolsik">표준 한국어 두벌식 배열입니다. Shift로 ㅃ, ㅉ, ㄸ, ㄲ, ㅆ, ㅒ, ㅖ를 입력합니다.</string>
+    <string name="bundled_layout_description_norwegian_multitap_qwerty">멀티탭으로 노르웨이어 문자를 입력하는 QWERTY 배열입니다.</string>
+    <string name="bundled_layout_description_qwertz">독일·오스트리아·스위스에서 쓰는 QWERTZ 배열입니다. QWERTY와 비교하면 Z와 Y 위치가 서로 바뀝니다.</string>
+    <string name="bundled_layout_description_russian_jcuken">러시아어 JCUKEN을 기반으로 한 소형 물리 키보드 배열입니다. 익숙한 배치를 살리고 손가락 이동을 줄였습니다.</string>
+    <string name="bundled_layout_description_russian_standard">소형 키보드에서 멀티탭으로 추가 문자를 입력하는 표준 러시아어 ЙЦУКЕН 배열입니다.</string>
+    <string name="bundled_layout_description_russian_translit">라틴 문자 키 위치를 기반으로 키릴 문자를 우선하는 멀티탭 배열입니다.</string>
+    <string name="bundled_layout_description_serbian_cyrillic">QWERTY 키보드용 세르비아어 키릴 문자 배열입니다.</string>
+    <string name="bundled_layout_description_turkish_multitap">멀티탭으로 튀르키예어 고유 문자를 입력하는 QWERTY 기반 배열입니다.</string>
+    <string name="bundled_layout_description_ukrainian">우크라이나어 멀티탭 배열입니다.</string>
+    <string name="bundled_layout_description_uyghur">위구르어 PC 배열입니다. Q25 단축키는 Shift+M ئ, Alt+N ،, Alt+V ؟, Alt+J ؛입니다. 나머지 Alt 조합은 기기의 숫자와 기호를 유지합니다.</string>
+    <string name="bundled_layout_description_vietnamese_telex_qwerty">입력 중 베트남어를 실시간으로 조합하는 TELEX 방식의 QWERTY 배열입니다.</string>
+</resources>

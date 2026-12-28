@@ -1,0 +1,2774 @@
+package rocks.pkb.plektra.inputmethod
+
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
+import rocks.pkb.plektra.AltModifierBinding
+import rocks.pkb.plektra.SettingsManager
+import rocks.pkb.plektra.SymPagesConfig
+import rocks.pkb.plektra.core.InputContextState
+import rocks.pkb.plektra.core.ModifierStateController
+import rocks.pkb.plektra.data.layout.LayoutMappingRepository
+import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.android.controller.ServiceController
+import java.lang.reflect.Field
+import java.lang.reflect.Proxy
+
+/** 🚀, two UTF-16 units: the app caret moves by two when the picker types it. */
+private const val ROCKET = "\uD83D\uDE80"
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class PhysicalKeyboardInputMethodServiceDeviceBehaviorTest {
+
+    private lateinit var service: PhysicalKeyboardInputMethodService
+    private lateinit var serviceController: ServiceController<PhysicalKeyboardInputMethodService>
+    private lateinit var recorder: RecordingInputConnection
+    private lateinit var inputConnection: InputConnection
+    private lateinit var editorInfo: EditorInfo
+
+    @Before
+    fun setUp() {
+        val context = RuntimeEnvironment.getApplication()
+        DeviceSpecific.clearTestOverrides()
+        SettingsManager.setSymPagesConfig(context, SymPagesConfig())
+        SettingsManager.resetSymMappings(context)
+        SettingsManager.resetSymMappingsPage2(context)
+        SettingsManager.setStaticVariationBarLayerStickyEnabled(context, true)
+        SettingsManager.setAutoCapitalizeFirstLetter(context, true)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, true)
+        SettingsManager.setAutoCapitalizeRespectManualShiftOff(context, true)
+        SettingsManager.setAutoCapitalizeRestrictedFields(context, false)
+        SettingsManager.setPhysicalKeyboardProfileOverride(context, "auto")
+        SettingsManager.setAltModifierBinding(context, AltModifierBinding.DeviceSym)
+        SettingsManager.setAppEnterBehaviorEnabled(context, true)
+        SettingsManager.setAppEnterBehaviorPreset(
+            context,
+            SettingsManager.ENTER_BEHAVIOR_PRESET_ENTER_SEND_SHIFT_NEWLINE
+        )
+        SettingsManager.setAppEnterBehaviorOverrides(context, emptyList())
+        AutoCorrector.acceptLastCorrection()
+        AutoCorrector.clearRejectedWords()
+
+        serviceController = Robolectric.buildService(PhysicalKeyboardInputMethodService::class.java).create()
+        service = serviceController.get()
+
+        recorder = RecordingInputConnection()
+        inputConnection = recorder.asProxy()
+        editorInfo = EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            packageName = "rocks.pkb.plektra.test"
+        }
+
+        // Inject active editable-field context so onKeyDown/onKeyUp run the same path as on device.
+        setField(service, "mInputConnection", inputConnection)
+        setField(service, "mStartedInputConnection", inputConnection)
+        setField(service, "mInputEditorInfo", editorInfo)
+        setField(service, "isInputViewActive", true)
+        setField(service, "inputContextState", InputContextState.fromEditorInfo(editorInfo))
+    }
+
+    @After
+    fun tearDown() {
+        try {
+            if (::serviceController.isInitialized) serviceController.destroy()
+        } finally {
+            DeviceSpecific.clearTestOverrides()
+        }
+    }
+
+    @Test
+    fun mp01DedicatedEmojiKey_isIgnoredWhenMp01IsNotActive() {
+        DeviceSpecific.setBuildFingerprintForTests(
+            brand = "unihertz",
+            manufacturer = "unihertz",
+            model = "Titan 2",
+            device = "titan2",
+            product = "titan2"
+        )
+        setField(service, "physicalKeyboardProfileOverride", "auto")
+
+        val handled = service.onKeyDown(
+            666,
+            keyEvent(KeyEvent.ACTION_DOWN, 666, 6_000L, 6_000L)
+        )
+
+        assertFalse(handled)
+    }
+
+    @Test
+    fun mp01DedicatedEmojiKey_isHandledWhenManualMp01OverrideIsActive() {
+        DeviceSpecific.setBuildFingerprintForTests(
+            brand = "unihertz",
+            manufacturer = "unihertz",
+            model = "Titan 2",
+            device = "titan2",
+            product = "titan2"
+        )
+        setField(service, "physicalKeyboardProfileOverride", "mp01")
+
+        val handled = service.onKeyDown(
+            666,
+            keyEvent(KeyEvent.ACTION_DOWN, 666, 6_100L, 6_100L)
+        )
+
+        assertTrue(handled)
+    }
+
+    @Test
+    fun ctrlHoldShortcutRelease_doesNotLeaveCtrlActive() {
+        val t0 = 1_000L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT, t0, t0)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_A,
+                downTime = t0,
+                eventTime = t0 + 120L,
+                metaState = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+            )
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_A,
+            keyEvent(
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_A,
+                downTime = t0,
+                eventTime = t0 + 150L,
+                metaState = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+            )
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            keyEvent(
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_CTRL_LEFT,
+                downTime = t0,
+                eventTime = t0 + 420L
+            )
+        )
+
+        val modifier = modifierController()
+        assertFalse(modifier.ctrlPressed)
+        assertFalse(modifier.ctrlPhysicallyPressed)
+        assertFalse(modifier.ctrlOneShot)
+        assertFalse(modifier.ctrlLatchActive)
+    }
+
+    @Test
+    fun changingAppLanguageRebindsBothCachedEmojiHintsWithoutEditingTheQuery() {
+        val bars: CandidatesBarController = getField(service, "candidatesBarController")
+        val fields = listOf("inputStatusBar", "candidatesStatusBar").map { name ->
+            val picker = rocks.pkb.plektra.inputmethod.ui.EmojiPickerView(service)
+            setField(getField<StatusBarController>(bars, name), "emojiPickerView", picker)
+            getField<android.widget.EditText>(picker, "searchField").apply {
+                setText("cat")
+                setSelection(1)
+            }
+        }
+        for ((tag, label) in listOf("ko" to "이모지 검색…", "en" to "Search emoji...")) {
+            SettingsManager.setAppLanguageTag(service, tag)
+            for (field in fields) {
+                assertEquals(label, field.hint.toString())
+                assertEquals("cat", field.text.toString())
+                assertEquals(1, field.selectionStart)
+            }
+        }
+    }
+
+    /** The emoji picker's search open for typing, as the software keyboard's picker page has it. */
+    private fun openEmojiPickerSearch(): rocks.pkb.plektra.inputmethod.ui.EmojiPickerView {
+        val context = RuntimeEnvironment.getApplication()
+        val sym: rocks.pkb.plektra.core.SymLayoutController = getField(service, "symLayoutController")
+        if (sym.currentSymPage() != 4) sym.openEmojiPickerPage()
+        val bars: CandidatesBarController = getField(service, "candidatesBarController")
+        val picker = rocks.pkb.plektra.inputmethod.ui.EmojiPickerView(context)
+        setField(getField<StatusBarController>(bars, "inputStatusBar"), "emojiPickerView", picker)
+        // As StatusBarController wires the picker it shows
+        picker.onCommittingText = { text, commit -> bars.onEmojiPickerCommittingText?.invoke(text, commit) ?: commit() }
+        picker.setInputConnection(inputConnection)
+        picker.showSearch()
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("emoji", "🐱"))
+        return picker
+    }
+
+    private fun searchText(picker: rocks.pkb.plektra.inputmethod.ui.EmojiPickerView): String =
+        getField<android.widget.EditText>(picker, "searchField").text.toString()
+
+    /** Taps an emoji in the picker; it stays open by default and types the emoji into the app. */
+    private fun pickEmoji(picker: rocks.pkb.plektra.inputmethod.ui.EmojiPickerView, emoji: String = ROCKET) {
+        val method = rocks.pkb.plektra.inputmethod.ui.EmojiPickerView::class.java.getDeclaredMethod(
+            "onEmojiSelected", String::class.java, String::class.java, Boolean::class.javaObjectType
+        )
+        method.isAccessible = true
+        method.invoke(picker, emoji, "travel", null)
+    }
+
+    /** The emoji search open with "r" typed, the app's caret after "Ok". */
+    private fun searchingAfterOk(): Pair<rocks.pkb.plektra.inputmethod.ui.EmojiPickerView, CandidatesBarController> {
+        recorder.textBeforeCursor = "Ok"
+        service.onUpdateSelection(0, 0, 2, 2, -1, -1)
+        // The selection update re-evaluates auto-cap; its Shift would capitalize the search text.
+        modifierController().consumeShiftOneShot()
+        val picker = openEmojiPickerSearch()
+        pressKey(KeyEvent.KEYCODE_R, 9_000L)
+        assertEquals("r", searchText(picker))
+        return picker to getField(service, "candidatesBarController")
+    }
+
+    private fun pressKey(keyCode: Int, start: Long, metaState: Int = 0) {
+        service.onKeyDown(keyCode, keyEvent(KeyEvent.ACTION_DOWN, keyCode, start, start, metaState))
+        service.onKeyUp(keyCode, keyEvent(KeyEvent.ACTION_UP, keyCode, start, start + 30L, metaState))
+    }
+
+    @Test
+    fun hardwareCtrlVIntoTheEmojiSearchPastesAndLeavesCtrlOff() {
+        val ctrlMeta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        for ((round, holdMs) in listOf(150L, 420L).withIndex()) {
+            val picker = openEmojiPickerSearch()
+            val t0 = 6_000L + round * 1_000L
+            service.onKeyDown(KeyEvent.KEYCODE_CTRL_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT, t0, t0, ctrlMeta))
+            pressKey(KeyEvent.KEYCODE_V, t0 + 60L, ctrlMeta)
+            service.onKeyUp(KeyEvent.KEYCODE_CTRL_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CTRL_LEFT, t0, t0 + holdMs))
+
+            assertEquals("held ${holdMs}ms", "🐱", searchText(picker))
+            val modifier = modifierController()
+            assertFalse("held ${holdMs}ms", modifier.ctrlOneShot)
+            assertFalse(modifier.ctrlLatchActive)
+            assertFalse(modifier.ctrlPressed)
+            assertFalse(modifier.ctrlPhysicallyPressed)
+            // The next key types its letter into the search, without Ctrl
+            pressKey(KeyEvent.KEYCODE_A, t0 + 600L)
+            assertEquals("🐱a", searchText(picker))
+            assertEquals(emptyList<String>(), recorder.committedTexts)
+        }
+    }
+
+    @Test
+    fun editorRelayoutKeepsTypingInTheEmojiSearchButAMovedCaretHandsItBack() {
+        service.onUpdateSelection(0, 0, 2, 2, -1, -1)
+        // The selection update re-evaluates auto-cap at the start of the empty test editor; its Shift
+        // would capitalize the search text, which this test does not look at.
+        modifierController().consumeShiftOneShot()
+        val picker = openEmojiPickerSearch()
+        val bars: CandidatesBarController = getField(service, "candidatesBarController")
+        fun anchor(start: Int, end: Int) = android.view.inputmethod.CursorAnchorInfo.Builder()
+            .setSelectionRange(start, end).build()
+
+        // The picker opening over the smaller SYM page lays the editor out again: same selection.
+        service.onUpdateCursorAnchorInfo(anchor(2, 2))
+        service.onUpdateCursorAnchorInfo(anchor(2, 2))
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        pressKey(KeyEvent.KEYCODE_A, 8_000L)
+        assertEquals("a", searchText(picker))
+
+        service.onUpdateCursorAnchorInfo(anchor(0, 0))
+        assertFalse(bars.isEmojiPickerSearchInputActive())
+    }
+
+    @Test
+    fun pickWhileTheEmojiPickerStaysOpenKeepsTypingInTheSearch() {
+        val (picker, bars) = searchingAfterOk()
+
+        // The picker types 🚀 (two UTF-16 units) into the app; the caret moves by exactly that much.
+        pickEmoji(picker)
+        assertEquals("Ok$ROCKET", recorder.textBeforeCursor)
+        service.onUpdateCursorAnchorInfo(
+            android.view.inputmethod.CursorAnchorInfo.Builder().setSelectionRange(4, 4).build()
+        )
+        service.onUpdateSelection(2, 2, 4, 4, -1, -1)
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        pressKey(KeyEvent.KEYCODE_O, 9_100L)
+        assertEquals("ro", searchText(picker))
+
+        // Moving the caret afterwards still hands the keys back to the app.
+        service.onUpdateSelection(4, 4, 0, 0, -1, -1)
+        assertFalse(bars.isEmojiPickerSearchInputActive())
+    }
+
+    @Test
+    fun pickWhoseSelectionReportArrivesDuringTheCommitKeepsTypingInTheSearch() {
+        val (picker, bars) = searchingAfterOk()
+        recorder.onCommitted = { service.onUpdateSelection(2, 2, 4, 4, -1, -1) }
+
+        pickEmoji(picker)
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        pressKey(KeyEvent.KEYCODE_O, 9_100L)
+        assertEquals("ro", searchText(picker))
+    }
+
+    @Test
+    fun keyBeforeThePicksSelectionReportStaysInTheSearch() {
+        val (picker, bars) = searchingAfterOk()
+
+        pickEmoji(picker)
+        // The app has the emoji; its selection report is still queued when the next key arrives.
+        pressKey(KeyEvent.KEYCODE_O, 9_100L)
+        assertEquals("ro", searchText(picker))
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        service.onUpdateSelection(2, 2, 4, 4, -1, -1)
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        pressKey(KeyEvent.KEYCODE_C, 9_200L)
+        assertEquals("roc", searchText(picker))
+        assertEquals(listOf(ROCKET), recorder.committedTexts)
+
+        service.onUpdateSelection(4, 4, 0, 0, -1, -1)
+        assertFalse(bars.isEmojiPickerSearchInputActive())
+    }
+
+    @Test
+    fun picksFasterThanTheAppsCombinedSelectionReportKeepTheSearch() {
+        val (picker, bars) = searchingAfterOk()
+
+        pickEmoji(picker)
+        pickEmoji(picker)
+        service.onUpdateSelection(2, 2, 6, 6, -1, -1)
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        pressKey(KeyEvent.KEYCODE_O, 9_100L)
+        assertEquals("ro", searchText(picker))
+    }
+
+    @Test
+    fun picksFasterThanTheAppsSeparateSelectionReportsKeepTheSearch() {
+        val (picker, bars) = searchingAfterOk()
+
+        pickEmoji(picker)
+        pickEmoji(picker)
+        pressKey(KeyEvent.KEYCODE_O, 9_100L)
+        service.onUpdateSelection(2, 2, 4, 4, -1, -1)
+        service.onUpdateSelection(4, 4, 6, 6, -1, -1)
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        pressKey(KeyEvent.KEYCODE_C, 9_200L)
+        assertEquals("roc", searchText(picker))
+    }
+
+    @Test
+    fun rejectedPickLeavesALaterCaretMoveToTheApp() {
+        for (round in 0..2) {
+            val (picker, bars) = searchingAfterOk()
+            recorder.extractedSelection = 2
+            when (round) {
+                0 -> recorder.commitResult = false
+                1 -> picker.setInputConnection(null)
+                // The editor takes the commit but filters the emoji out.
+                2 -> recorder.dropCommittedText = true
+            }
+            pickEmoji(picker)
+            assertEquals("round $round", "Ok", recorder.textBeforeCursor)
+            if (round == 2) pressKey(KeyEvent.KEYCODE_O, 9_100L)
+            assertTrue("round $round", bars.isEmojiPickerSearchInputActive())
+
+            // The user moves the app caret from 2 to where the emoji would have left it.
+            recorder.extractedSelection = 4
+            service.onUpdateSelection(2, 2, 4, 4, -1, -1)
+            assertFalse("round $round", bars.isEmojiPickerSearchInputActive())
+            recorder.commitResult = true
+            recorder.dropCommittedText = false
+            recorder.extractedSelection = null
+        }
+    }
+
+    @Test
+    fun pickFilteredOutByTheEditorLeavesTheNextCaretMoveToTheApp() {
+        for (filtered in listOf(false, true)) {
+            val (picker, bars) = searchingAfterOk()
+            // Android's own commit into an editor whose length filter has no room for the emoji: the
+            // commit succeeds, but the text and caret stay as they were.
+            val editable = android.text.SpannableStringBuilder("abcdef")
+            android.text.Selection.setSelection(editable, 2)
+            if (filtered) editable.filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+            val connection = object : android.view.inputmethod.BaseInputConnection(
+                android.view.View(RuntimeEnvironment.getApplication()), true
+            ) {
+                override fun getEditable(): android.text.Editable = editable
+                override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int) =
+                    ExtractedText().apply {
+                        text = editable.toString()
+                        selectionStart = android.text.Selection.getSelectionStart(editable)
+                        selectionEnd = android.text.Selection.getSelectionEnd(editable)
+                    }
+            }
+            picker.setInputConnection(connection)
+            setField(service, "mInputConnection", connection)
+            setField(service, "mStartedInputConnection", connection)
+            var committed: Boolean? = null
+            picker.onCommittingText = { text, commit ->
+                bars.onEmojiPickerCommittingText?.invoke(text) { commit().also { committed = it } }
+            }
+
+            pickEmoji(picker)
+            assertEquals("filtered=$filtered", true, committed)
+            assertEquals("filtered=$filtered", if (filtered) "abcdef" else "ab${ROCKET}cdef", editable.toString())
+            if (!filtered) {
+                service.onUpdateSelection(2, 2, 4, 4, -1, -1)
+                assertTrue(bars.isEmojiPickerSearchInputActive())
+                continue
+            }
+            // Without another key first, the user moves the caret where the emoji would have left it.
+            android.text.Selection.setSelection(editable, 4)
+            service.onUpdateSelection(2, 2, 4, 4, -1, -1)
+            assertFalse(bars.isEmojiPickerSearchInputActive())
+        }
+    }
+
+    @Test
+    fun picksInAnEditorThatExtractsPartOfItsTextKeepTypingInTheSearch() {
+        // The editor extracts its text from document position 100 on; the app reports document
+        // positions, the extracted selection counts from that offset.
+        recorder.extractedOffset = 100
+        recorder.textBeforeCursor = "Ok"
+        service.onUpdateSelection(0, 0, 102, 102, -1, -1)
+        modifierController().consumeShiftOneShot()
+        val picker = openEmojiPickerSearch()
+        val bars: CandidatesBarController = getField(service, "candidatesBarController")
+        pressKey(KeyEvent.KEYCODE_R, 9_000L)
+
+        pickEmoji(picker)
+        assertEquals(listOf(104), getField<List<Int>>(service, "pendingEmojiSearchCommitCursors"))
+        // The next key before the pick's selection report, then the report.
+        pressKey(KeyEvent.KEYCODE_O, 9_100L)
+        assertEquals("ro", searchText(picker))
+        service.onUpdateSelection(102, 102, 104, 104, -1, -1)
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        // A second pick reported first, then the next key.
+        pickEmoji(picker)
+        service.onUpdateSelection(104, 104, 106, 106, -1, -1)
+        pressKey(KeyEvent.KEYCODE_C, 9_200L)
+        assertEquals("roc", searchText(picker))
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+
+        // The user moves the caret in the app: the next key types there.
+        recorder.extractedSelection = 0
+        pressKey(KeyEvent.KEYCODE_K, 9_300L)
+        assertEquals("roc", searchText(picker))
+        assertFalse(bars.isEmojiPickerSearchInputActive())
+    }
+
+    @Test
+    fun handingTheKeysBackDropsAPicksPendingSelectionReport() {
+        val (picker, bars) = searchingAfterOk()
+        pickEmoji(picker)
+
+        @Suppress("DEPRECATION")
+        service.onViewClicked(false)
+        assertFalse(bars.isEmojiPickerSearchInputActive())
+        // Tapping the search field takes the keys again; the app's later report is the user's click.
+        getField<android.widget.EditText>(picker, "searchField").performClick()
+        assertTrue(bars.isEmojiPickerSearchInputActive())
+        service.onUpdateSelection(2, 2, 4, 4, -1, -1)
+        assertFalse(bars.isEmojiPickerSearchInputActive())
+    }
+
+    @Test
+    fun ctrlVIntoTheEmojiSearchUsesUpACtrlOneShotButKeepsALatchedCtrl() {
+        val picker = openEmojiPickerSearch()
+        val modifier = modifierController()
+        modifier.ctrlOneShot = true
+        pressKey(KeyEvent.KEYCODE_V, 7_000L)
+        assertEquals("🐱", searchText(picker))
+        assertFalse(modifier.ctrlOneShot)
+        pressKey(KeyEvent.KEYCODE_A, 7_100L)
+        assertEquals("🐱a", searchText(picker))
+
+        // A latched Ctrl stays latched: the user wants several shortcuts
+        modifier.ctrlLatchActive = true
+        pressKey(KeyEvent.KEYCODE_V, 7_200L)
+        assertEquals("🐱a🐱", searchText(picker))
+        assertTrue(modifier.ctrlLatchActive)
+    }
+
+    @Test
+    fun altDoubleTapLatch_thenSingleTapFullyDeactivates() {
+        val t0 = 2_000L
+
+        tapAlt(t0)          // one-shot
+        tapAlt(t0 + 120L)   // latch (+ visual altModifierLayerLatched on quick double tap)
+        tapAlt(t0 + 240L)   // user expects off; device reports still active
+
+        val modifier = modifierController()
+        val altModifierLayerLatched = getField<Boolean>(service, "altModifierLayerLatched")
+
+        assertFalse(modifier.altOneShot)
+        assertFalse(modifier.altLatchActive)
+        assertFalse(altModifierLayerLatched)
+    }
+
+    @Test
+    fun shiftDoubleTapLatch_thenSingleTapFullyDeactivates() {
+        val t0 = 2_500L
+
+        tapShift(t0)          // one-shot
+        tapShift(t0 + 120L)   // latch (+ visual shiftLayerLatched on quick double tap)
+        tapShift(t0 + 240L)   // user expects off
+
+        val modifier = modifierController()
+        val shiftLayerLatched = getField<Boolean>(service, "shiftLayerLatched")
+
+        assertFalse(modifier.shiftOneShot)
+        assertFalse(modifier.capsLockEnabled)
+        assertFalse(shiftLayerLatched)
+    }
+
+    @Test
+    fun clicksPower_bouncedShiftTapDoesNotEnableCapsLock() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setPhysicalKeyboardProfileOverride(context, "clicks_power")
+        setField(service, "physicalKeyboardProfileOverride", "clicks_power")
+        val t0 = 2_600L
+
+        tapShift(t0)
+        tapShift(t0 + 60L)
+
+        val modifier = modifierController()
+        assertTrue(modifier.shiftOneShot)
+        assertFalse(modifier.capsLockEnabled)
+        assertFalse(getField<Boolean>(service, "shiftLayerLatched"))
+    }
+
+    @Test
+    fun clicksPower_intentionalShiftDoubleTapStillEnablesCapsLock() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setPhysicalKeyboardProfileOverride(context, "clicks_power")
+        setField(service, "physicalKeyboardProfileOverride", "clicks_power")
+        val t0 = 2_700L
+
+        tapShift(t0)
+        tapShift(t0 + 120L)
+
+        val modifier = modifierController()
+        assertFalse(modifier.shiftOneShot)
+        assertTrue(modifier.capsLockEnabled)
+        assertTrue(getField<Boolean>(service, "shiftLayerLatched"))
+    }
+
+    @Test
+    fun clicksPower_sameFrameShiftMacroDoesNotToggleLogicalShift() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setPhysicalKeyboardProfileOverride(context, "clicks_power")
+        setField(service, "physicalKeyboardProfileOverride", "clicks_power")
+
+        repeat(4) { index ->
+            typeClicksSyntheticAtMacro(3_000L + index * 400L)
+            val modifier = modifierController()
+            assertFalse(modifier.shiftOneShot)
+            assertFalse(modifier.capsLockEnabled)
+            assertFalse(modifier.shiftPressed)
+            assertFalse(modifier.shiftPhysicallyPressed)
+        }
+    }
+
+    @Test
+    fun shiftEnter_consumesManualShift_whenAutoCapitalizeAtLineStartIsDisabled() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, false)
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        setField(service, "mInputEditorInfo", editorInfo)
+        setField(service, "inputContextState", InputContextState.fromEditorInfo(editorInfo))
+        val t0 = 2_700L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, t0, t0)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_ENTER,
+                downTime = t0,
+                eventTime = t0 + 80L,
+                metaState = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            )
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, t0, t0 + 120L)
+        )
+
+        val modifier = modifierController()
+        assertFalse(modifier.shiftPressed)
+        assertFalse(modifier.shiftPhysicallyPressed)
+        assertFalse(modifier.shiftOneShot)
+        assertFalse(modifier.capsLockEnabled)
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 200L, t0 + 200L)
+        )
+        assertTrue("commits=${recorder.committedTexts}", recorder.committedTexts.contains("a"))
+        assertFalse("commits=${recorder.committedTexts}", recorder.committedTexts.contains("A"))
+    }
+
+    @Test
+    fun appEnter_knownFacebookMessengerWithoutOverride_usesEditorAction() {
+        focusNewField(
+            newRecorder = RecordingInputConnection(),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+            packageName = "com.facebook.orca"
+        )
+        recorder.performEditorActionResult = true
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_750L, 2_750L)
+        )
+
+        assertTrue(handled)
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEND), recorder.editorActions)
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_beeperWithoutOverride_usesEditorAction() {
+        focusNewField(RecordingInputConnection(),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, "com.beeper.android")
+        service.onKeyDown(KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_750L, 2_750L))
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEND), recorder.editorActions)
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_beeperShiftEnter_insertsNewlineInsteadOfSending() {
+        focusNewField(RecordingInputConnection(),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, "com.beeper.android")
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 2_740L, 2_740L))
+        service.onKeyDown(KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_750L, 2_750L, KeyEvent.META_SHIFT_ON))
+        assertTrue(recorder.editorActions.isEmpty())
+        assertTrue(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_beeperNativeOverride_preservesNativeEnterAfterUpdate() {
+        SettingsManager.setAppEnterBehaviorOverride(RuntimeEnvironment.getApplication(),
+            "com.beeper.android", SettingsManager.ENTER_BEHAVIOR_APP_DEFAULT)
+        focusNewField(RecordingInputConnection(),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, "com.beeper.android")
+        service.onKeyDown(KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_750L, 2_750L))
+        assertTrue(recorder.editorActions.isEmpty())
+    }
+
+    @Test
+    fun appEnter_beeperExplicitNewline_winsOverSendPreset() {
+        SettingsManager.setAppEnterBehaviorOverride(RuntimeEnvironment.getApplication(),
+            "com.beeper.android", SettingsManager.ENTER_BEHAVIOR_ENTER_NEWLINE)
+        focusNewField(RecordingInputConnection(),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, "com.beeper.android")
+        service.onKeyDown(KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_750L, 2_750L))
+        assertTrue(recorder.editorActions.isEmpty())
+        assertTrue(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_beeperDisabled_doesNotSend() {
+        SettingsManager.setAppEnterBehaviorEnabled(RuntimeEnvironment.getApplication(), false)
+        focusNewField(RecordingInputConnection(),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, "com.beeper.android")
+        service.onKeyDown(KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_750L, 2_750L))
+        assertTrue(recorder.editorActions.isEmpty())
+    }
+
+    @Test
+    fun appEnter_facebookMessengerManualEditorStrategy_usesEditorAction() {
+        configureAppEnterOverride(
+            packageName = "com.facebook.orca",
+            strategy = SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION
+        )
+        recorder.performEditorActionResult = true
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_755L, 2_755L)
+        )
+
+        assertTrue(handled)
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEND), recorder.editorActions)
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_manualPlainEnter_sendsExactKeyPair_forUnlistedApp() {
+        configureAppEnterOverride(
+            packageName = "com.example.unlisted.chat",
+            strategy = SettingsManager.ENTER_SEND_STRATEGY_PLAIN_ENTER
+        )
+        recorder.sendKeyEventResult = false
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_760L, 2_760L)
+        )
+
+        assertTrue(handled)
+        assertEquals(2, recorder.sentKeyEvents.size)
+        assertTrue(recorder.sentKeyEvents.all { it.keyCode == KeyEvent.KEYCODE_ENTER })
+        assertFalse(recorder.sentKeyEvents.any { it.isCtrlPressed })
+        assertTrue(recorder.editorActions.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_manualCtrlEnter_sendsExactModifiedKeyPair_forUnlistedApp() {
+        configureAppEnterOverride(
+            packageName = "com.example.unlisted.chat",
+            strategy = SettingsManager.ENTER_SEND_STRATEGY_CTRL_ENTER
+        )
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_770L, 2_770L)
+        )
+
+        assertTrue(handled)
+        assertEquals(2, recorder.sentKeyEvents.size)
+        assertTrue(recorder.sentKeyEvents.all { it.keyCode == KeyEvent.KEYCODE_ENTER })
+        assertTrue(recorder.sentKeyEvents.all { it.isCtrlPressed })
+        assertTrue(recorder.editorActions.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_manualEditorAction_doesNotFallBackToNewline_whenRejected() {
+        configureAppEnterOverride(
+            packageName = "com.example.unlisted.chat",
+            strategy = SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION
+        )
+        recorder.performEditorActionResult = false
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_780L, 2_780L)
+        )
+
+        assertTrue(handled)
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEND), recorder.editorActions)
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_manualEditorAction_honorsAdvertisedSearchActionDespiteNoEnterFlag() {
+        configureAppEnterOverride(
+            packageName = "ai.perplexity.app.android",
+            strategy = SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION,
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        )
+        recorder.performEditorActionResult = true
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_785L, 2_785L)
+        )
+
+        assertTrue(handled)
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEARCH), recorder.editorActions)
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_manualEditorAction_honorsCustomActionId() {
+        configureAppEnterOverride(
+            packageName = "com.example.ai.composer",
+            strategy = SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION,
+            imeOptions = EditorInfo.IME_FLAG_NO_ENTER_ACTION,
+            actionId = 42
+        )
+        recorder.performEditorActionResult = true
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_790L, 2_790L)
+        )
+
+        assertTrue(handled)
+        assertEquals(listOf(42), recorder.editorActions)
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_manualEditorAction_rejectedAdvertisedActionConsumesWithoutNewlineOrFallback() {
+        configureAppEnterOverride(
+            packageName = "ai.perplexity.app.android",
+            strategy = SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION,
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        )
+        recorder.performEditorActionResult = false
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_795L, 2_795L)
+        )
+
+        assertTrue(handled)
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEARCH), recorder.editorActions)
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun appEnter_manualEditorAction_sendsWhenTheEditorDisablesFrameworkNextOrDone() {
+        for ((index, action) in listOf(EditorInfo.IME_ACTION_NEXT, EditorInfo.IME_ACTION_DONE,
+            EditorInfo.IME_ACTION_PREVIOUS).withIndex()) {
+            val down = 2_798L + index * 3L
+            configureAppEnterOverride(
+                packageName = "com.Slack",
+                strategy = SettingsManager.ENTER_SEND_STRATEGY_EDITOR_ACTION,
+                imeOptions = action or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+            )
+            recorder.performEditorActionResult = true
+
+            val handled = service.onKeyDown(
+                KeyEvent.KEYCODE_ENTER,
+                keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, down, down)
+            )
+
+            assertTrue(handled)
+            assertTrue(service.onKeyDown(KeyEvent.KEYCODE_ENTER,
+                keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, down, down + 1, repeatCount = 1)))
+            assertTrue(service.onKeyUp(KeyEvent.KEYCODE_ENTER,
+                keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, down, down + 2)))
+            assertTrue(recorder.sentKeyEvents.isEmpty())
+            assertEquals("action $action", listOf(EditorInfo.IME_ACTION_SEND), recorder.editorActions)
+            assertFalse(recorder.committedTexts.contains("\n"))
+        }
+    }
+
+    @Test
+    fun appEnter_automaticMessengerStrategy_keepsSendWhenEditorDisablesItsAdvertisedAction() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAppEnterBehaviorEnabled(context, true)
+        SettingsManager.setAppEnterBehaviorOverrides(context, emptyList())
+        focusNewField(
+            newRecorder = RecordingInputConnection(),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+            packageName = "com.whatsapp",
+            imeOptions = EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        )
+        recorder.performEditorActionResult = true
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 2_797L, 2_797L)
+        )
+
+        assertTrue(handled)
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEND), recorder.editorActions)
+        assertFalse(recorder.committedTexts.contains("\n"))
+    }
+
+    @Test
+    fun capWords_allAutoCapDisabled_clicksPowerAltPThenAStaysLowercase() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, false)
+        SettingsManager.setPhysicalKeyboardProfileOverride(context, "clicks_power")
+        setField(service, "physicalKeyboardProfileOverride", "clicks_power")
+        getField<AlternateCharacterManager>(service, "alternateCharacterManager")
+            .reloadModifierAndDeviceSymMappings()
+        focusNewField(
+            newRecorder = RecordingInputConnection(),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        )
+
+        assertFalse(modifierController().shiftOneShot)
+
+        val t0 = 2_800L
+        tapAlt(t0)
+        service.onKeyDown(
+            KeyEvent.KEYCODE_P,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_P, t0 + 40L, t0 + 40L)
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_P,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_P, t0 + 40L, t0 + 60L)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 80L, t0 + 80L)
+        )
+
+        assertEquals("@a", recorder.textBeforeCursor)
+        assertFalse(
+            AutoCapitalizeHelper.shouldCapitalizeAfterBoundary(
+                context = context,
+                state = InputContextState.fromEditorInfo(editorInfo),
+                inputConnection = inputConnection,
+                keyCode = KeyEvent.KEYCODE_SPACE
+            )
+        )
+    }
+
+    @Test
+    fun autoCap_manualShiftOff_doesNotLeakIntoAnotherEmptyField() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, true)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, true)
+
+        service.onStartInput(editorInfo, false)
+        assertTrue(modifierController().shiftOneShot)
+
+        tapShift(2_900L)
+        assertFalse(modifierController().shiftOneShot)
+
+        focusNewField(RecordingInputConnection())
+
+        assertTrue(modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun uyghurLayout_neverAutomaticallySelectsExtraLettersButManualShiftWorks() {
+        SettingsManager.setKeyboardLayoutAutoByLocale(service, false)
+        SettingsManager.setKeyboardLayout(service, "uyghur")
+        LayoutMappingRepository.loadLayout(service.assets, "uyghur", service)
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+
+        service.onStartInput(editorInfo, false)
+        assertFalse(modifierController().shiftOneShot)
+        assertFalse(LayoutMappingRepository.supportsAutoCapitalization)
+        tapShift(3_000L)
+        assertTrue(modifierController().shiftOneShot)
+
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        service.onStartInput(editorInfo, false)
+        assertFalse(modifierController().capsLockEnabled)
+
+        LayoutMappingRepository.loadLayout(service.assets, "qwerty", service)
+        assertTrue(LayoutMappingRepository.supportsAutoCapitalization)
+    }
+
+    @Test
+    fun switchingToUyghur_clearsPendingCapitalizationFromEnglish() {
+        service.onStartInput(editorInfo, false)
+        assertTrue(modifierController().shiftOneShot)
+        switchSubtype("ug:uyghur")
+        assertFalse(modifierController().shiftOneShot)
+        assertEquals("د", LayoutMappingRepository.getLowercase(KeyEvent.KEYCODE_D))
+    }
+
+    @Test
+    fun switchingToUyghur_suspendsFieldCapsLockAndRestoresItOnLatin() {
+        SettingsManager.setKeyboardLayoutAutoByLocale(service, false)
+        SettingsManager.setKeyboardLayout(service, "qwerty")
+        SettingsManager.setAutoCorrectEnabled(service, false)
+        LayoutMappingRepository.loadLayout(service.assets, "qwerty", service)
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        service.onStartInput(editorInfo, false)
+        assertTrue(modifierController().capsLockEnabled)
+        assertTrue(modifierController().capsLockAutomatic)
+
+        switchSubtype("ug:uyghur")
+        assertFalse(modifierController().capsLockEnabled)
+        service.onKeyDown(KeyEvent.KEYCODE_D, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_D, 10_000L, 10_000L))
+        service.onKeyUp(KeyEvent.KEYCODE_D, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_D, 10_000L, 10_030L))
+        assertEquals("د", recorder.committedTexts.joinToString(""))
+
+        switchSubtype("en_US:qwertz")
+        assertTrue(modifierController().capsLockEnabled)
+    }
+
+    @Test
+    fun switchingToUyghur_keepsCapsLockTheUserTurnedOn() {
+        SettingsManager.setKeyboardLayoutAutoByLocale(service, false)
+        SettingsManager.setKeyboardLayout(service, "qwerty")
+        LayoutMappingRepository.loadLayout(service.assets, "qwerty", service)
+        service.onStartInput(editorInfo, false)
+        modifierController().capsLockEnabled = true
+
+        switchSubtype("ug:uyghur")
+        assertTrue(modifierController().capsLockEnabled)
+    }
+
+    @Test
+    fun fieldRestartOnUyghur_keepsFieldCapsLockSuspendedForLatin() {
+        startCapCharactersFieldOnQwerty()
+        switchSubtype("ug:uyghur")
+        service.onStartInput(editorInfo, true)
+        service.onStartInputView(editorInfo, true)
+        assertFalse(modifierController().capsLockEnabled)
+
+        switchSubtype("en_US:qwertz")
+        assertTrue(modifierController().capsLockAutomatic)
+    }
+
+    @Test
+    fun manualCapsLock_staysUserOwnedAcrossFieldRestartAndUyghurSwitch() {
+        SettingsManager.setStaticVariationBarLayerStickyEnabled(service, false)
+        startCapCharactersFieldOnQwerty()
+        assertTrue(modifierController().capsLockAutomatic)
+        tapShift(10_000L)
+        tapShift(10_050L)
+        assertTrue(modifierController().capsLockEnabled)
+        assertFalse(modifierController().capsLockAutomatic)
+
+        service.onStartInput(editorInfo, true)
+        service.onStartInputView(editorInfo, true)
+        assertFalse(modifierController().capsLockAutomatic)
+
+        switchSubtype("ug:uyghur")
+        assertTrue(modifierController().capsLockEnabled)
+        switchSubtype("en_US:qwertz")
+        assertTrue(modifierController().capsLockEnabled)
+        assertFalse(modifierController().capsLockAutomatic)
+    }
+
+    @Test
+    fun shiftHeldAcrossSwitchToUyghur_doesNotRestoreFieldCapsLock() {
+        SettingsManager.setAutoCorrectEnabled(service, false)
+        startCapCharactersFieldOnQwerty()
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_000L))
+        assertTrue(modifierController().shiftPhysicallyPressed)
+        switchSubtype("ug:uyghur")
+        service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_400L))
+        assertFalse(modifierController().capsLockEnabled)
+
+        service.onKeyDown(KeyEvent.KEYCODE_D, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_D, 11_000L, 11_000L))
+        service.onKeyUp(KeyEvent.KEYCODE_D, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_D, 11_000L, 11_030L))
+        assertEquals("د", recorder.committedTexts.joinToString(""))
+
+        switchSubtype("en_US:qwertz")
+        assertTrue(modifierController().capsLockAutomatic)
+    }
+
+    @Test
+    fun shiftHeldAcrossSwitchToLatin_restoresSuspendedFieldCapsLock() {
+        startCapCharactersFieldOnQwerty()
+        switchSubtype("ug:uyghur")
+        assertFalse(modifierController().capsLockEnabled)
+
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_000L))
+        assertTrue(modifierController().shiftPhysicallyPressed)
+        switchSubtype("en_US:qwertz")
+        service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_400L))
+
+        assertTrue(modifierController().capsLockAutomatic)
+    }
+
+    @Test
+    fun fieldRestartDroppingCapsDuringShiftHoldOnUyghur_doesNotBringFieldCapsLockBackOnLatin() {
+        startCapCharactersFieldOnQwerty()
+        switchSubtype("ug:uyghur")
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_000L))
+        restartFieldWithoutCapCharacters()
+        service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_400L))
+
+        switchSubtype("en_US:qwertz")
+        assertFalse(modifierController().capsLockAutomatic)
+        assertFalse(modifierController().capsLockEnabled)
+    }
+
+    @Test
+    fun fieldRestartDroppingCapsDuringShiftHoldOnLatin_doesNotRestoreFieldCapsLock() {
+        startCapCharactersFieldOnQwerty()
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_000L))
+        restartFieldWithoutCapCharacters()
+        service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_400L))
+        assertFalse(modifierController().capsLockEnabled)
+
+        switchSubtype("ug:uyghur")
+        switchSubtype("en_US:qwertz")
+        assertFalse(modifierController().capsLockEnabled)
+    }
+
+    @Test
+    fun fieldRestartDroppingCapsDuringShiftHeldAcrossSwitchToLatin_doesNotRestoreFieldCapsLock() {
+        startCapCharactersFieldOnQwerty()
+        switchSubtype("ug:uyghur")
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_000L))
+        restartFieldWithoutCapCharacters()
+        switchSubtype("en_US:qwertz")
+        service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_400L))
+        assertFalse(modifierController().capsLockEnabled)
+    }
+
+    @Test
+    fun fieldRestartDroppingCapsDuringShiftHeldAcrossSwitchToUyghur_doesNotRestoreFieldCapsLockOnLatin() {
+        startCapCharactersFieldOnQwerty()
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_000L))
+        restartFieldWithoutCapCharacters()
+        switchSubtype("ug:uyghur")
+        service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 10_000L, 10_400L))
+
+        switchSubtype("en_US:qwertz")
+        assertFalse(modifierController().capsLockEnabled)
+    }
+
+    @Test
+    fun fieldRestartDroppingCapsOnUyghurWithoutHold_keepsRequestCleared() {
+        startCapCharactersFieldOnQwerty()
+        switchSubtype("ug:uyghur")
+        restartFieldWithoutCapCharacters()
+        switchSubtype("en_US:qwertz")
+        assertFalse(modifierController().capsLockEnabled)
+    }
+
+    @Test
+    fun fieldRestartDroppingCapsOnLatinWithoutHold_turnsFieldCapsLockOff() {
+        startCapCharactersFieldOnQwerty()
+        restartFieldWithoutCapCharacters()
+        assertFalse(modifierController().capsLockEnabled)
+    }
+
+    private fun restartFieldWithoutCapCharacters() {
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT
+        service.onStartInput(editorInfo, true)
+        service.onStartInputView(editorInfo, true)
+    }
+
+    private fun startCapCharactersFieldOnQwerty() {
+        SettingsManager.setKeyboardLayoutAutoByLocale(service, false)
+        SettingsManager.setKeyboardLayout(service, "qwerty")
+        LayoutMappingRepository.loadLayout(service.assets, "qwerty", service)
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        service.onStartInput(editorInfo, false)
+        assertTrue(modifierController().capsLockAutomatic)
+    }
+
+    @Test
+    fun cyrillicLetter_acceptsPreviousAutoCorrectionThroughImePath() {
+        SettingsManager.setAutoCorrectEnabled(service, true)
+        val subtype = selectSubtype("ru_RU:russian_standard")
+        service.onStartInput(editorInfo, false)
+        assertEquals("russian_standard", LayoutMappingRepository.bundledLayoutName)
+        service.onStartInput(editorInfo, true)
+        assertEquals(subtype, service.ordinaryLayout?.subtype)
+        modifierController().consumeShiftOneShot()
+        AutoCorrector.recordCorrection("превет", "привет")
+        AutoCorrector.undoLastCorrection()
+        AutoCorrector.recordCorrection("првиет", "привет")
+        recorder.textBeforeCursor = "привет "
+
+        assertEquals("russian_standard", LayoutMappingRepository.bundledLayoutName)
+        assertEquals(AutoCorrector.LastCorrection("првиет", "привет", 6), AutoCorrector.getLastCorrection())
+        pressKey(KeyEvent.KEYCODE_A, 20_000L)
+
+        assertEquals(listOf("ф"), recorder.committedTexts)
+        assertEquals(null, AutoCorrector.getLastCorrection())
+        assertTrue(rejectedAutoCorrections().isEmpty())
+        // The user deletes the letter; Backspace must not undo the accepted correction.
+        recorder.textBeforeCursor = "привет "
+        pressKey(KeyEvent.KEYCODE_DEL, 21_000L)
+        assertFalse(recorder.committedTexts.contains("првиет"))
+    }
+
+    @Test
+    fun capsLockQwertyLetter_acceptsPreviousAutoCorrectionThroughImePath() {
+        SettingsManager.setAutoCorrectEnabled(service, true)
+        LayoutMappingRepository.loadLayout(service.assets, "qwerty", service)
+        service.onStartInput(editorInfo, false)
+        modifierController().capsLockEnabled = true
+        AutoCorrector.recordCorrection("teh", "the")
+        recorder.textBeforeCursor = "the "
+
+        pressKey(KeyEvent.KEYCODE_A, 20_000L)
+
+        assertEquals(listOf("A"), recorder.committedTexts)
+        assertEquals(null, AutoCorrector.getLastCorrection())
+    }
+
+    @Test
+    fun uyghurRemappedSlash_commitsLetterAndPunctuationAndAcceptsAutoCorrection() {
+        SettingsManager.setAutoCorrectEnabled(service, true)
+        val subtype = selectSubtype("ug:uyghur")
+        service.onStartInput(editorInfo, false)
+        assertEquals("uyghur", LayoutMappingRepository.bundledLayoutName)
+        service.onStartInput(editorInfo, true)
+        assertEquals(subtype, service.ordinaryLayout?.subtype)
+        AutoCorrector.recordCorrection("teh", "the")
+        AutoCorrector.undoLastCorrection()
+        AutoCorrector.recordCorrection("teh", "the")
+        recorder.textBeforeCursor = "the "
+        assertEquals(setOf("teh"), rejectedAutoCorrections())
+
+        // `/` is the letter ئ, not an ASCII boundary.
+        assertEquals("uyghur", LayoutMappingRepository.bundledLayoutName)
+        assertEquals(AutoCorrector.LastCorrection("teh", "the", 3), AutoCorrector.getLastCorrection())
+        pressKey(KeyEvent.KEYCODE_SLASH, 20_000L)
+        assertEquals(null, AutoCorrector.getLastCorrection())
+        assertTrue(rejectedAutoCorrections().isEmpty())
+
+        // Shift+/ is ؟, although the device keymap reports the boundary `?`.
+        AutoCorrector.recordCorrection("teh", "the")
+        AutoCorrector.undoLastCorrection()
+        AutoCorrector.recordCorrection("teh", "the")
+        assertEquals(setOf("teh"), rejectedAutoCorrections())
+        assertEquals(AutoCorrector.LastCorrection("teh", "the", 3), AutoCorrector.getLastCorrection())
+        pressKey(KeyEvent.KEYCODE_SLASH, 21_000L, KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+        assertEquals(null, AutoCorrector.getLastCorrection())
+        assertEquals(setOf("teh"), rejectedAutoCorrections())
+        AutoCorrector.clearRejectedWords()
+
+        assertEquals(listOf("ئ", "؟"), recorder.committedTexts)
+        assertEquals("the ئ؟", recorder.textBeforeCursor)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun rejectedAutoCorrections(): Set<String> =
+        AutoCorrector::class.java.getDeclaredField("rejectedWords")
+            .apply { isAccessible = true }
+            .get(AutoCorrector) as Set<String>
+
+    @Test
+    fun midWordQuoteToApostrophe_keepsTheLayoutOutputOfTheNextKey() {
+        val shift = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        assertEquals("ب'د", typeAfterMidWordQuote("uyghur", "ب", KeyEvent.KEYCODE_D))
+        assertEquals("ب'لا", typeAfterMidWordQuote("uyghur", "ب", KeyEvent.KEYCODE_L, shift))
+        assertEquals("ب'ئ", typeAfterMidWordQuote("uyghur", "ب", KeyEvent.KEYCODE_SLASH))
+        assertEquals("а'в", typeAfterMidWordQuote("russian_standard", "а", KeyEvent.KEYCODE_D))
+        assertEquals("α'δ", typeAfterMidWordQuote("greek", "α", KeyEvent.KEYCODE_D))
+        assertEquals("a'd", typeAfterMidWordQuote("qwerty", "a", KeyEvent.KEYCODE_D))
+        assertEquals("a'D", typeAfterMidWordQuote("qwerty", "a", KeyEvent.KEYCODE_D, shift))
+    }
+
+    @Test
+    fun greekPunctuationOnLetterKey_isCommittedOnceAsPunctuation() {
+        useLayout("greek")
+        recorder.textBeforeCursor = "αβ"
+        val time = 10_000L
+        service.onKeyDown(KeyEvent.KEYCODE_Q, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Q, time, time))
+        service.onKeyUp(KeyEvent.KEYCODE_Q, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Q, time, time + 30L))
+        assertEquals("αβ;", recorder.textBeforeCursor)
+    }
+
+    @Test
+    fun softShiftOnUyghur_isConsumedOnceByTheMultiCharacterTextOfTheNextSoftKey() {
+        useLayout("uyghur")
+        val keyboard = SoftwareKeyboardHarness()
+
+        keyboard.tap("⇧")
+        assertTrue(modifierController().shiftOneShot)
+        keyboard.tap("l")
+        assertFalse(modifierController().shiftOneShot)
+        keyboard.tap("k")
+
+        assertEquals(listOf("لا", "ك"), recorder.committedTexts)
+    }
+
+    @Test
+    fun softShiftOnLatin_isConsumedOnceByTheNextSoftKey() {
+        useLayout("qwerty")
+        val keyboard = SoftwareKeyboardHarness()
+
+        keyboard.tap("⇧")
+        keyboard.tap("a")
+        keyboard.tap("b")
+
+        assertEquals(listOf("A", "b"), recorder.committedTexts)
+    }
+
+    /**
+     * The software keyboard view wired to the service's own callbacks: taps go through
+     * AospKeyboardView touch handling, and every tap re-renders it from the service's
+     * modifier state, as the status bar does on device.
+     */
+    private inner class SoftwareKeyboardHarness {
+        private val context = RuntimeEnvironment.getApplication()
+        private val statusBar: StatusBarController =
+            getField(getField<Any>(service, "candidatesBarController"), "inputStatusBar")
+        private val view = rocks.pkb.plektra.inputmethod.aospkeyboard.AospKeyboardView(context)
+        private val parent = android.widget.FrameLayout(context).apply {
+            addView(view, android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        private var time = 0L
+
+        init {
+            render()
+        }
+
+        fun tap(label: String) {
+            val key = getField<List<Any>>(view, "keys").first { key ->
+                getField<String>(getField<Any>(key, "spec"), "label") == label
+            }
+            val rect = getField<android.graphics.RectF>(key, "hitRect")
+            time += 100L
+            view.dispatchTouchEvent(android.view.MotionEvent.obtain(0L, time, android.view.MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY(), 0))
+            view.dispatchTouchEvent(android.view.MotionEvent.obtain(0L, time + 20L, android.view.MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 0))
+            render()
+        }
+
+        private fun render() {
+            val modifiers = modifierController().snapshot()
+            val snapshot = StatusBarController.StatusSnapshot(
+                capsLockEnabled = modifiers.capsLockEnabled,
+                shiftPhysicallyPressed = modifiers.shiftPhysicallyPressed,
+                shiftOneShot = modifiers.shiftOneShot,
+                ctrlLatchActive = modifiers.ctrlLatchActive,
+                ctrlPhysicallyPressed = modifiers.ctrlPhysicallyPressed,
+                ctrlOneShot = modifiers.ctrlOneShot,
+                ctrlLatchFromNavMode = modifiers.ctrlLatchFromNavMode,
+                altLatchActive = modifiers.altLatchActive,
+                altPhysicallyPressed = modifiers.altPhysicallyPressed,
+                altOneShot = modifiers.altOneShot,
+                symPage = 0,
+                activeKeyboardLayoutName = SettingsManager.getKeyboardLayout(context)
+            )
+            StatusBarController::class.java.getDeclaredMethod(
+                "configureSoftwareKeyboard",
+                view.javaClass,
+                snapshot.javaClass,
+                InputConnection::class.java,
+                Map::class.java
+            ).apply { isAccessible = true }.invoke(statusBar, view, snapshot, inputConnection, null)
+            val width = android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY)
+            val height = android.view.View.MeasureSpec.makeMeasureSpec(240, android.view.View.MeasureSpec.EXACTLY)
+            parent.measure(width, height)
+            parent.layout(0, 0, 1000, 240)
+        }
+    }
+
+    private fun useLayout(layout: String) {
+        SettingsManager.setKeyboardLayoutAutoByLocale(service, false)
+        SettingsManager.setKeyboardLayout(service, layout)
+        SettingsManager.setAutoCorrectEnabled(service, false)
+        SettingsManager.setMidWordQuoteToApostrophe(service, true)
+        LayoutMappingRepository.loadLayout(service.assets, layout, service)
+        service.onStartInput(editorInfo, false)
+        // The tests type mid-sentence; drop the auto-cap one-shot of the empty field.
+        modifierController().consumeShiftOneShot()
+        recorder.committedTexts.clear()
+    }
+
+    private fun typeAfterMidWordQuote(layout: String, letter: String, keyCode: Int, meta: Int = 0): String {
+        useLayout(layout)
+        recorder.textBeforeCursor = "$letter\""
+        val time = 10_000L
+        service.onKeyDown(keyCode, keyEvent(KeyEvent.ACTION_DOWN, keyCode, time, time, meta))
+        service.onKeyUp(keyCode, keyEvent(KeyEvent.ACTION_UP, keyCode, time, time + 30L, meta))
+        return recorder.textBeforeCursor
+    }
+
+    private fun selectSubtype(prefValue: String): InputMethodSubtype {
+        val subtype = AdditionalSubtypeUtils.createAdditionalSubtypesArray(prefValue, service.assets, service).single()
+        val imm = service.getSystemService(InputMethodManager::class.java)
+        // A confirmed switch must also be visible to the IME on system readback.
+        shadowOf(imm).setCurrentInputMethodSubtype(subtype)
+        assertEquals(subtype, imm.currentInputMethodSubtype)
+        return subtype
+    }
+
+    private fun switchSubtype(prefValue: String) {
+        val subtype = selectSubtype(prefValue)
+        PhysicalKeyboardInputMethodService::class.java.getDeclaredMethod(
+            "onCurrentInputMethodSubtypeChanged", InputMethodSubtype::class.java
+        ).apply { isAccessible = true }.invoke(service, subtype)
+        assertEquals(subtype, service.ordinaryLayout?.subtype)
+        assertEquals(prefValue.substringAfter(':'), LayoutMappingRepository.bundledLayoutName)
+    }
+
+    @Test
+    fun uyghurOnQ25_routesAllLettersAndPunctuationThroughRealImePath() {
+        DeviceSpecific.setBuildFingerprintForTests("zinwa", "zinwa", "Q25", "Q25", "q25")
+        SettingsManager.setPhysicalKeyboardProfileOverride(service, "Q25")
+        setField(service, "physicalKeyboardProfileOverride", "Q25")
+        SettingsManager.setKeyboardLayoutAutoByLocale(service, false)
+        SettingsManager.setKeyboardLayout(service, "uyghur")
+        SettingsManager.setAutoCorrectEnabled(service, false)
+        SettingsManager.setLongPressModifier(service, "alt")
+        LayoutMappingRepository.loadLayout(service.assets, "uyghur", service)
+        service.onStartInput(editorInfo, false)
+
+        val shift = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        val alt = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+        var time = 10_000L
+        fun press(key: Int, meta: Int = 0) {
+            service.onKeyDown(key, keyEvent(KeyEvent.ACTION_DOWN, key, time, time, meta))
+            service.onKeyUp(key, keyEvent(KeyEvent.ACTION_UP, key, time, time + 30L, meta))
+            time += 1_000L
+        }
+        "QWERTYUIOPASDFGHJKLZXCVBNM".forEach { press(KeyEvent.KEYCODE_A + (it - 'A')) }
+        "DFGHJKLMNVX".forEach { press(KeyEvent.KEYCODE_A + (it - 'A'), shift) }
+        listOf(KeyEvent.KEYCODE_SLASH, KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_SEMICOLON).forEach { press(it) }
+        "NVJRHBIM".forEach { press(KeyEvent.KEYCODE_A + (it - 'A'), alt) }
+
+        assertEquals(
+            "چۋېرتيۇڭوپھسداەىقكلزشغۈبنمژفگخجۆلائنۈشئ،؛،؟؛3:!-.",
+            recorder.committedTexts.joinToString("")
+        )
+    }
+
+    @Test
+    fun autoCap_manualShiftOff_survivesRestartOfCurrentField() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, true)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, true)
+
+        service.onStartInput(editorInfo, false)
+        assertTrue(modifierController().shiftOneShot)
+
+        tapShift(3_000L)
+        assertFalse(modifierController().shiftOneShot)
+
+        service.onStartInput(editorInfo, true)
+
+        assertFalse(modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun autoCap_manualShiftOff_doesNotSurviveRestart_whenRespectIsDisabled() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, true)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, true)
+        SettingsManager.setAutoCapitalizeRespectManualShiftOff(context, false)
+
+        service.onStartInput(editorInfo, false)
+        assertTrue(modifierController().shiftOneShot)
+
+        tapShift(3_100L)
+        assertFalse(modifierController().shiftOneShot)
+
+        service.onStartInput(editorInfo, true)
+
+        assertTrue(modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun literalEditorOptOutSurvivesRestrictedCapitalizationAndAllowsManualShift() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeRestrictedFields(context, true)
+        editorInfo.privateImeOptions = InputContextState.LITERAL_ENTRY_IME_OPTION
+        service.onStartInput(editorInfo, false)
+        assertFalse("Literal spelling must not inherit automatic Shift", modifierController().shiftOneShot)
+
+        tapShift(20_000L)
+        assertTrue("Deliberate capitalization remains available", modifierController().shiftOneShot)
+        tapShift(21_000L)
+        assertFalse(modifierController().shiftOneShot)
+
+        focusNewField(RecordingInputConnection(), inputType = InputType.TYPE_CLASS_TEXT)
+        assertTrue("Ordinary editors retain the user's capitalization preference", modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun autoCap_restrictedFieldsSetting_startsUriFieldWithShift() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, true)
+        SettingsManager.setAutoCapitalizeRestrictedFields(context, true)
+
+        focusNewField(
+            newRecorder = RecordingInputConnection(),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        )
+
+        assertTrue(modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun autoCap_restrictedFieldsSetting_neverStartsPasswordWithShift() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, true)
+        SettingsManager.setAutoCapitalizeRestrictedFields(context, true)
+
+        focusNewField(
+            newRecorder = RecordingInputConnection(),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        )
+
+        assertFalse(modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun autoCap_newFieldAfterNewline_startsWithShift() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, true)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, true)
+        val nextField = RecordingInputConnection().apply {
+            textBeforeCursor = "Previous line\n"
+        }
+
+        focusNewField(nextField)
+
+        assertTrue(modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun deviceSanity_ctrlLatch_canBeDisabledByAnotherCtrlTap() {
+        // Latch timing uses KeyEvent.eventTime (not wall-clock), so these gaps stay inside the
+        // 500ms double-tap window regardless of how slowly the test runner schedules the calls.
+        val t0 = 3_000L
+        tapCtrl(t0)
+        tapCtrl(t0 + 120L) // latch
+        assertTrue(modifierController().ctrlLatchActive)
+        tapCtrl(t0 + 260L) // toggle off
+
+        val modifier = modifierController()
+        assertFalse(modifier.ctrlOneShot)
+        assertFalse(modifier.ctrlLatchActive)
+    }
+
+    @Test
+    fun deviceSanity_ctrlStickyThenA_triggersShortcutPath() {
+        val t0 = 3_600L
+        tapCtrl(t0) // one-shot
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 60L, t0 + 60L)
+        )
+
+        assertTrue(
+            recorder.contextMenuActions.contains(android.R.id.selectAll) ||
+                recorder.sentKeyEvents.isNotEmpty()
+        )
+    }
+
+    @Test
+    fun deviceSanity_altHoldThenA_doesNotStickAlt() {
+        val t0 = 3_800L
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, t0, t0)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_A,
+                downTime = t0,
+                eventTime = t0 + 80L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            )
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_A,
+            keyEvent(
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_A,
+                downTime = t0,
+                eventTime = t0 + 110L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            )
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_LEFT, t0, t0 + 300L)
+        )
+
+        val modifier = modifierController()
+        assertFalse(modifier.altPressed)
+        assertFalse(modifier.altPhysicallyPressed)
+        assertFalse(modifier.altLatchActive)
+    }
+
+    @Test
+    fun altShiftLayoutSwitch_consumesShortcutAndClearsModifiers_whenEnabled() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAltShiftLayoutSwitchEnabled(context, true)
+        val t0 = 3_900L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, t0, t0)
+        )
+        assertTrue(modifierController().altPressed)
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_SHIFT_LEFT,
+                downTime = t0,
+                eventTime = t0 + 80L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            )
+        )
+
+        val modifier = modifierController()
+        assertTrue(handled)
+        assertFalse(modifier.altPressed)
+        assertFalse(modifier.altPhysicallyPressed)
+        assertFalse(modifier.altOneShot)
+        assertFalse(modifier.altLatchActive)
+        assertFalse(modifier.shiftPressed)
+        assertFalse(modifier.shiftOneShot)
+        assertFalse(modifier.capsLockEnabled)
+    }
+
+    @Test
+    fun altShiftLayoutSwitch_ignoresAltOneShot_whenShiftPressedLater() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAltShiftLayoutSwitchEnabled(context, true)
+        val t0 = 3_950L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, t0, t0)
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_LEFT, t0, t0 + 40L)
+        )
+        assertTrue(modifierController().altOneShot)
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, t0 + 120L, t0 + 120L)
+        )
+
+        val modifier = modifierController()
+        assertFalse(handled)
+        assertTrue(modifier.altOneShot)
+        assertTrue(modifier.shiftOneShot)
+        assertFalse(modifier.altPhysicallyPressed)
+    }
+
+    @Test
+    fun altEnterLayoutSwitch_consumesShortcutAndClearsModifiers_whenEnabled() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAltEnterLayoutSwitchEnabled(context, true)
+        val t0 = 3_900L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, t0, t0)
+        )
+        assertTrue(modifierController().altPressed)
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_ENTER,
+                downTime = t0,
+                eventTime = t0 + 80L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            )
+        )
+
+        val modifier = modifierController()
+        assertTrue(handled)
+        assertFalse(modifier.altPressed)
+        assertFalse(modifier.altPhysicallyPressed)
+        assertFalse(modifier.altOneShot)
+        assertFalse(modifier.altLatchActive)
+
+        val keyUpHandled = service.onKeyUp(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_ENTER,
+                downTime = t0,
+                eventTime = t0 + 100L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            )
+        )
+        assertTrue(keyUpHandled)
+    }
+
+    @Test
+    fun altEnterLayoutSwitch_doesNotConsumeWhenDisabled() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAltEnterLayoutSwitchEnabled(context, false)
+        setField(service, "clearAltOnSpaceEnabled", false)
+        val t0 = 3_920L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, t0, t0)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_ENTER,
+                downTime = t0,
+                eventTime = t0 + 80L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            )
+        )
+
+        assertTrue(modifierController().altPhysicallyPressed)
+    }
+
+    @Test
+    fun altEnterLayoutSwitch_consumesKeyRepeatsUntilKeyUp() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAltEnterLayoutSwitchEnabled(context, true)
+        val t0 = 3_940L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, t0, t0)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_ENTER,
+                downTime = t0,
+                eventTime = t0 + 80L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            )
+        )
+
+        val repeatedHandled = service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_ENTER,
+                downTime = t0,
+                eventTime = t0 + 160L,
+                metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON,
+                repeatCount = 1
+            )
+        )
+
+        assertTrue(repeatedHandled)
+        assertFalse(recorder.committedTexts.contains("\n"))
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+    }
+
+    @Test
+    fun altEnterLayoutSwitch_doesNotTriggerWhenEnterIsPressedFirst() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAltEnterLayoutSwitchEnabled(context, true)
+        val t0 = 3_960L
+
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ENTER,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, t0, t0)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_ALT_LEFT,
+                downTime = t0 + 80L,
+                eventTime = t0 + 80L
+            )
+        )
+
+        assertTrue(modifierController().altPressed)
+        assertTrue(modifierController().altPhysicallyPressed)
+    }
+
+    @Test
+    fun deviceSanity_symACyclesDeviceThenEmojiThenSymbols_exactMappings() {
+        val t0 = 4_000L
+
+        tapSym(t0)
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 20L, t0 + 20L)
+        )
+        assertTrue("commits=${recorder.committedTexts}", recorder.committedTexts.contains("@"))
+
+        tapSym(t0 + 200L) // re-open SYM (Device SYM)
+        tapSym(t0 + 260L) // next page -> emoji
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 300L, t0 + 300L)
+        )
+        assertTrue("commits=${recorder.committedTexts}", recorder.committedTexts.contains("😢"))
+
+        tapSym(t0 + 400L) // re-open SYM (Device SYM)
+        tapSym(t0 + 460L) // next page -> emoji
+        tapSym(t0 + 520L) // next page -> symbols
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 560L, t0 + 560L)
+        )
+        assertTrue("commits=${recorder.committedTexts}", recorder.committedTexts.contains("="))
+    }
+
+    /** The emoji page's first People & Body page, opened as the service has it (no recents). */
+    private fun openPeopleEmojiPage(): rocks.pkb.plektra.core.SymLayoutController {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("recent_emojis_prefs", 0).edit().clear().commit()
+        rocks.pkb.plektra.data.emoji.TestEmojiFont.install(context)
+        val sym: rocks.pkb.plektra.core.SymLayoutController = getField(service, "symLayoutController")
+        sym.openEmojiPage()
+        sym.turnPage(1, section = true)
+        sym.turnPage(1, section = true)
+        assertEquals("👋", sym.currentSymMappings()!![KeyEvent.KEYCODE_W])
+        return sym
+    }
+
+    private fun rollOverWAndE(t0: Long) {
+        service.onKeyDown(KeyEvent.KEYCODE_W, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_W, t0, t0))
+        service.onKeyDown(KeyEvent.KEYCODE_E, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_E, t0 + 30L, t0 + 30L))
+        service.onKeyUp(KeyEvent.KEYCODE_W, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_W, t0, t0 + 60L))
+        service.onKeyUp(KeyEvent.KEYCODE_E, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_E, t0 + 30L, t0 + 90L))
+    }
+
+    @Test
+    fun emojiPageRolloverWithAutoCloseTypesTheSecondKeyAsALetterOnce() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, false)
+        SettingsManager.setSymAutoClose(context, true)
+        val sym = openPeopleEmojiPage()
+
+        rollOverWAndE(5_000L)
+
+        assertEquals(listOf("👋", "e"), recorder.committedTexts)
+        assertFalse(sym.isSymActive())
+    }
+
+    @Test
+    fun emojiPageRolloverWithoutAutoCloseTypesBothEmojiOnce() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setSymAutoClose(context, false)
+        val sym = openPeopleEmojiPage()
+        val keys = sym.currentSymMappings()!!
+
+        rollOverWAndE(5_200L)
+
+        assertEquals(listOf(keys[KeyEvent.KEYCODE_W], keys[KeyEvent.KEYCODE_E]), recorder.committedTexts)
+        assertTrue(sym.isSymActive())
+    }
+
+    @Test
+    fun heldSymTypesTheOwnMappingOfQAndPThatThePagesTurnWith() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setSymAutoClose(context, false)
+        rocks.pkb.plektra.data.emoji.TestEmojiFont.install(context)
+        val sym: rocks.pkb.plektra.core.SymLayoutController = getField(service, "symLayoutController")
+        val own: AlternateCharacterManager = getField(service, "alternateCharacterManager")
+        val ownQ = own.getSymMappings()[KeyEvent.KEYCODE_Q]
+        sym.openEmojiPage()
+        assertEquals(rocks.pkb.plektra.core.SymPagedLayer.PREVIOUS_LABEL, sym.currentSymMappings()!![KeyEvent.KEYCODE_Q])
+        assertTrue(!ownQ.isNullOrEmpty())
+
+        val t0 = 5_400L
+        service.onKeyDown(KeyEvent.KEYCODE_SYM, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SYM, t0, t0))
+        service.onKeyDown(KeyEvent.KEYCODE_Q, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Q, t0 + 30L, t0 + 30L))
+        service.onKeyUp(KeyEvent.KEYCODE_Q, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Q, t0 + 30L, t0 + 60L))
+        service.onKeyUp(KeyEvent.KEYCODE_SYM, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SYM, t0, t0 + 90L))
+
+        assertEquals(listOf(ownQ), recorder.committedTexts)
+        assertTrue("the chord leaves the page open", sym.isSymActive())
+    }
+
+    @Test
+    fun heldSymBoundaryConsumesTappedShiftBeforeNextLetter() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        SettingsManager.setAutoCapitalizeAfterPeriod(context, false)
+        SettingsManager.setExperimentalSuggestionsEnabled(context, true)
+        SettingsManager.setShiftTapLatches(context, false)
+        SettingsManager.setSymPagesConfig(context, SymPagesConfig(deviceEnabled = false, emojiEnabled = false))
+        focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT)
+
+        val t0 = 4_800L
+        tapShift(t0)
+        assertTrue(modifierController().shiftOneShot)
+        assertTrue(service.onKeyDown(KeyEvent.KEYCODE_SYM,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SYM, t0 + 40L, t0 + 40L)))
+        assertTrue(service.onKeyDown(KeyEvent.KEYCODE_S,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_S, t0 + 60L, t0 + 60L)))
+        assertEquals(listOf(";"), recorder.committedTexts)
+        assertFalse("Boundary handling must consume the same one-shot as a direct SYM commit",
+            modifierController().shiftOneShot)
+        service.onKeyUp(KeyEvent.KEYCODE_S,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_S, t0 + 60L, t0 + 70L))
+        service.onKeyUp(KeyEvent.KEYCODE_SYM,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SYM, t0 + 40L, t0 + 80L))
+        service.onKeyDown(KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 100L, t0 + 100L))
+        assertEquals(listOf(";", "a"), recorder.committedTexts)
+    }
+
+    @Test
+    fun symPlusQuickLauncherShortcut_opensQuickLauncherFromEditableField() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setQuickLauncherTextFieldShortcuts(context, true)
+        SettingsManager.setQuickLauncherShortcut(context, KeyEvent.KEYCODE_SPACE)
+        val t0 = 4_200L
+
+        val symHandled = service.onKeyDown(
+            KeyEvent.KEYCODE_SYM,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SYM, t0, t0)
+        )
+        val spaceHandled = service.onKeyDown(
+            KeyEvent.KEYCODE_SPACE,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE, t0, t0 + 40L)
+        )
+
+        val startedIntent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+        assertTrue(symHandled)
+        assertTrue(spaceHandled)
+        assertEquals(QuickLauncherActivity::class.java.name, startedIntent.component?.className)
+        assertTrue(startedIntent.getBooleanExtra(QuickLauncherActivity.EXTRA_TOGGLE_REQUEST, false))
+        assertFalse("Space should not be committed when opening QuickLauncher", recorder.committedTexts.contains(" "))
+    }
+
+    @Test
+    fun heldSymPlusQuickLauncherShortcut_reopensFromEditableFieldAfterLauncherCloses() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setQuickLauncherTextFieldShortcuts(context, true)
+        SettingsManager.setQuickLauncherShortcut(context, KeyEvent.KEYCODE_SPACE)
+        val t0 = 4_600L
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_SPACE,
+            keyEvent(
+                KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_SPACE,
+                t0,
+                t0 + 40L,
+                KeyEvent.META_SYM_ON
+            )
+        )
+
+        val startedIntent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+        assertTrue(handled)
+        assertEquals(QuickLauncherActivity::class.java.name, startedIntent.component?.className)
+        assertTrue(startedIntent.getBooleanExtra(QuickLauncherActivity.EXTRA_TOGGLE_REQUEST, false))
+        assertFalse("Space should not be committed when reopening QuickLauncher", recorder.committedTexts.contains(" "))
+    }
+
+    @Test
+    fun vietnameseTelexLayout_rewritesThroughImePath() {
+        LayoutMappingRepository.loadLayout(service.assets, "vietnamese_telex_qwerty", service)
+        setField(service, "activeKeyboardLayoutName", "vietnamese_telex_qwerty")
+        recorder.textBeforeCursor = "ca"
+
+        val handled = service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, 5_000L, 5_000L)
+        )
+
+        assertTrue(handled)
+        assertTrue(recorder.deleteSurroundingTextCalls.contains(2 to 0))
+        assertTrue("commits=${recorder.committedTexts}", recorder.committedTexts.contains("câ"))
+    }
+
+    @Test
+    fun vietnameseTelexLayout_ctrlA_shortcutWinsOverTelexRewrite_midWord() {
+        LayoutMappingRepository.loadLayout(service.assets, "vietnamese_telex_qwerty", service)
+        setField(service, "activeKeyboardLayoutName", "vietnamese_telex_qwerty")
+        recorder.textBeforeCursor = "ca"
+
+        tapCtrl(5_200L) // ctrl one-shot
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, 5_260L, 5_260L)
+        )
+
+        assertTrue(
+            "Expected shortcut path, commits=${recorder.committedTexts}, deleteCalls=${recorder.deleteSurroundingTextCalls}",
+            recorder.contextMenuActions.contains(android.R.id.selectAll) || recorder.sentKeyEvents.isNotEmpty()
+        )
+        assertTrue("Telex rewrite should not delete text", recorder.deleteSurroundingTextCalls.isEmpty())
+        assertFalse("Telex rewrite should not commit transformed text", recorder.committedTexts.contains("câ"))
+    }
+
+    @Test
+    fun vietnameseTelexLayout_physicalCtrlHold_shortcutWinsWhenEventCtrlMetaMissing() {
+        LayoutMappingRepository.loadLayout(service.assets, "vietnamese_telex_qwerty", service)
+        setField(service, "activeKeyboardLayoutName", "vietnamese_telex_qwerty")
+        recorder.textBeforeCursor = "ca"
+
+        val t0 = 5_400L
+        service.onKeyDown(
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT, t0, t0)
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_A,
+                downTime = t0,
+                eventTime = t0 + 80L,
+                metaState = 0
+            )
+        )
+
+        assertTrue(
+            "Expected shortcut path with physical Ctrl fallback, commits=${recorder.committedTexts}, deleteCalls=${recorder.deleteSurroundingTextCalls}",
+            recorder.contextMenuActions.contains(android.R.id.selectAll) || recorder.sentKeyEvents.isNotEmpty()
+        )
+        assertTrue("Telex rewrite should not delete text", recorder.deleteSurroundingTextCalls.isEmpty())
+        assertFalse("Telex rewrite should not commit transformed text", recorder.committedTexts.contains("câ"))
+    }
+
+    private fun tapAlt(start: Long) {
+        service.onKeyDown(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, start, start)
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_LEFT, start, start + 30L)
+        )
+    }
+
+    private fun tapShift(start: Long) {
+        service.onKeyDown(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, start, start)
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, start, start + 30L)
+        )
+    }
+
+    private fun tapCtrl(start: Long) {
+        service.onKeyDown(
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT, start, start)
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CTRL_LEFT, start, start + 30L)
+        )
+    }
+
+    private fun typeClicksSyntheticAtMacro(start: Long) {
+        val shiftMeta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        service.onKeyDown(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_SHIFT_LEFT,
+                downTime = start,
+                eventTime = start,
+                metaState = shiftMeta
+            )
+        )
+        service.onKeyDown(
+            KeyEvent.KEYCODE_2,
+            keyEvent(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_2,
+                downTime = start,
+                eventTime = start,
+                metaState = shiftMeta
+            )
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_2,
+            keyEvent(
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_2,
+                downTime = start,
+                eventTime = start + 90L,
+                metaState = shiftMeta
+            )
+        )
+        service.onKeyUp(
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            keyEvent(
+                action = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_SHIFT_LEFT,
+                downTime = start,
+                eventTime = start + 120L
+            )
+        )
+    }
+
+    private fun tapSym(start: Long) {
+        service.onKeyDown(
+            63,
+            keyEvent(KeyEvent.ACTION_DOWN, 63, start, start)
+        )
+        service.onKeyUp(
+            63,
+            keyEvent(KeyEvent.ACTION_UP, 63, start, start + 20L)
+        )
+    }
+
+    @Test
+    fun rawMode_plainFieldDoesNotCapitalize() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setRawModeApp(context, "rocks.pkb.plektra.test", true)
+        focusNewField(RecordingInputConnection(), inputType = InputType.TYPE_CLASS_TEXT)
+        assertFalse(modifierController().shiftOneShot)
+    }
+
+    @Test
+    fun rawMode_fieldCapitalizationFlagsDoNotArmShiftOrCapsLock() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setRawModeApp(context, "rocks.pkb.plektra.test", true)
+        for (flag in listOf(InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, InputType.TYPE_TEXT_FLAG_CAP_WORDS, InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)) {
+            focusNewField(RecordingInputConnection(), inputType = InputType.TYPE_CLASS_TEXT or flag)
+            assertFalse("Shift for flag $flag", modifierController().shiftOneShot)
+            assertFalse("Caps Lock for flag $flag", modifierController().capsLockEnabled)
+            val state = InputContextState.fromEditorInfo(editorInfo, isRawModeApp = true)
+            assertFalse(AutoCapitalizeHelper.shouldCapitalizeAfterBoundary(context, state, inputConnection, KeyEvent.KEYCODE_SPACE))
+        }
+    }
+
+    @Test
+    fun rawMode_fieldRestrictionsDoNotAllowAutoCapitalizeOptIn() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setRawModeApp(context, "rocks.pkb.plektra.test", true)
+        SettingsManager.setAutoCapitalizeRestrictedFields(context, true)
+        for (variation in listOf(InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_FILTER, InputType.TYPE_TEXT_VARIATION_PASSWORD)) {
+            focusNewField(RecordingInputConnection(), inputType = InputType.TYPE_CLASS_TEXT or variation)
+            assertFalse("Shift for variation $variation", modifierController().shiftOneShot)
+        }
+    }
+
+    @Test
+    fun hiddenBarApp_refusesShowRequestsButHardwareTypingAndSymLayerStillWork() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        SettingsManager.setKeyboardBarHiddenInApp(context, "rocks.pkb.plektra.test", true)
+        focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT)
+
+        assertFalse(visibilityController().allowsSurface())
+        assertFalse(service.onEvaluateInputViewShown())
+        assertFalse(service.onShowInputRequested(0, false))
+        assertTrue(visibilityController().shouldRecoverSurfaceOnHardwareKey())
+
+        val t0 = 9_000L
+        service.onKeyDown(KeyEvent.KEYCODE_B, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_B, t0, t0))
+        service.onKeyUp(KeyEvent.KEYCODE_B, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_B, t0, t0 + 20L))
+        tapSym(t0 + 100L)
+        service.onKeyDown(KeyEvent.KEYCODE_A, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 140L, t0 + 140L))
+        assertEquals("commits=${recorder.committedTexts}", listOf("b", "@"), recorder.committedTexts)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(visibilityController().allowsSurface())
+    }
+
+    @Test
+    fun hiddenBarApp_dedicatedEmojiKeyAndPickerRequestsDoNotOpenInvisiblePickers() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        SettingsManager.setKeyboardBarHiddenInApp(context, "rocks.pkb.plektra.test", true)
+        focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT)
+        setField(service, "physicalKeyboardProfileOverride", "mp01")
+
+        assertTrue(service.onKeyDown(666, keyEvent(KeyEvent.ACTION_DOWN, 666, 9_500L, 9_500L)))
+        assertEquals(0, symLayout().currentSymPage())
+        assertFalse(symLayout().openClipboardPage())
+        assertEquals(0, symLayout().currentSymPage())
+        recorder.committedTexts.clear()
+        service.onKeyDown(KeyEvent.KEYCODE_C, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 9_600L, 9_600L))
+        assertEquals(listOf("c"), recorder.committedTexts)
+    }
+
+    @Test
+    fun hiddenBarApp_appSwitchAndSettingsChangeReevaluateTheBlock() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setKeyboardBarHiddenInApp(context, "com.example.blocked", true)
+
+        focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT, packageName = "com.example.blocked")
+        assertFalse(visibilityController().allowsSurface())
+        focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT, packageName = "com.example.allowed")
+        assertTrue(visibilityController().allowsSurface())
+        assertTrue(symLayout().openEmojiPickerPage())
+
+        // Adding the current app while a picker is open closes the picker and blocks the bar.
+        SettingsManager.setKeyboardBarHiddenInApp(context, "com.example.allowed", true)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(visibilityController().allowsSurface())
+        assertEquals(0, symLayout().currentSymPage())
+        assertFalse(service.onShowInputRequested(0, false))
+
+        SettingsManager.setKeyboardBarHiddenInApp(context, "com.example.allowed", false)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(visibilityController().allowsSurface())
+        focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT, packageName = "com.example.blocked")
+        assertFalse(visibilityController().allowsSurface())
+    }
+
+    // --- Global hardware-only mode (#228) ---
+
+    @Test
+    fun hardwareOnly_vetoesEverySurfaceInEveryAppAndVirtualModeWhileHardwareInputWorks() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        assertFalse("off by default", SettingsManager.getHardwareOnlyMode(context))
+        SettingsManager.setHardwareOnlyMode(context, true)
+        try {
+            for (pkg in listOf("com.example.one", "rocks.pkb.plektra.test")) {
+                for (mode in listOf(SettingsManager.SoftwareKeyboardMode.FORCE_HARDWARE,
+                        SettingsManager.SoftwareKeyboardMode.FORCE_VIRTUAL)) {
+                    // A software-mode override must not get past the veto.
+                    SettingsManager.setSoftwareKeyboardModeRuntimeOverride(context, mode)
+                    focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT, packageName = pkg)
+                    assertFalse("$pkg $mode", visibilityController().allowsSurface())
+                    assertFalse("$pkg $mode", service.onEvaluateInputViewShown())
+                    assertFalse("$pkg $mode", service.onShowInputRequested(0, false))
+                }
+            }
+            SettingsManager.setSoftwareKeyboardModeRuntimeOverride(context, SettingsManager.SoftwareKeyboardMode.FORCE_HARDWARE)
+            focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT)
+
+            // Explicit SYM-page, emoji and clipboard opens leave every picker closed.
+            assertFalse(symLayout().openEmojiPickerPage())
+            assertFalse(symLayout().openClipboardPage())
+            setField(service, "physicalKeyboardProfileOverride", "mp01")
+            assertTrue("the dedicated emoji key is consumed",
+                service.onKeyDown(666, keyEvent(KeyEvent.ACTION_DOWN, 666, 9_500L, 9_500L)))
+            assertEquals(0, symLayout().currentSymPage())
+            setField(service, "physicalKeyboardProfileOverride", "auto")
+
+            // Letters, a held Shift, the hardware SYM layer and a Ctrl shortcut keep working.
+            val t0 = 10_000L
+            service.onKeyDown(KeyEvent.KEYCODE_B, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_B, t0, t0))
+            service.onKeyUp(KeyEvent.KEYCODE_B, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_B, t0, t0 + 20L))
+            val shiftMeta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT,
+                keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, t0 + 100L, t0 + 100L, shiftMeta))
+            service.onKeyDown(KeyEvent.KEYCODE_C,
+                keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, t0 + 150L, t0 + 150L, shiftMeta))
+            service.onKeyUp(KeyEvent.KEYCODE_C,
+                keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, t0 + 150L, t0 + 170L, shiftMeta))
+            service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT,
+                keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, t0 + 100L, t0 + 200L))
+            tapSym(t0 + 300L)
+            service.onKeyDown(KeyEvent.KEYCODE_A, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 340L, t0 + 340L))
+            service.onKeyUp(KeyEvent.KEYCODE_A, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_A, t0 + 340L, t0 + 360L))
+            assertEquals("commits=${recorder.committedTexts}", listOf("b", "C", "@"), recorder.committedTexts)
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            tapCtrl(t0 + 1_000L)
+            service.onKeyDown(KeyEvent.KEYCODE_A, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, t0 + 1_060L, t0 + 1_060L))
+            assertTrue("Ctrl+A stays a shortcut, commits=${recorder.committedTexts}",
+                recorder.contextMenuActions.contains(android.R.id.selectAll) || recorder.sentKeyEvents.isNotEmpty())
+            assertFalse(visibilityController().allowsSurface())
+        } finally {
+            SettingsManager.setHardwareOnlyMode(context, false)
+            SettingsManager.setSoftwareKeyboardModeRuntimeOverride(context, null)
+        }
+    }
+
+    @Test
+    fun hardwareOnly_liveToggleClosesOpenPickersAndLeavesThePerAppListInEffect() {
+        val context = RuntimeEnvironment.getApplication()
+        val looper = shadowOf(android.os.Looper.getMainLooper())
+        SettingsManager.setKeyboardBarHiddenInApp(context, "com.example.blocked", true)
+        try {
+            focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT, packageName = "com.example.allowed")
+            assertTrue(symLayout().openEmojiPickerPage())
+
+            // Switched on in the open editor: the picker closes and no show path opens anything.
+            SettingsManager.setHardwareOnlyMode(context, true)
+            looper.idle()
+            assertEquals(0, symLayout().currentSymPage())
+            assertFalse(visibilityController().allowsSurface())
+            assertFalse(service.onShowInputRequested(0, false))
+            assertFalse(symLayout().openClipboardPage())
+
+            // Switched off again: the same editor gets its surface back without a refocus.
+            SettingsManager.setHardwareOnlyMode(context, false)
+            looper.idle()
+            assertTrue(visibilityController().allowsSurface())
+            assertTrue(symLayout().openEmojiPickerPage())
+            symLayout().closeSymPage()
+
+            // The per-app choice was never touched and still applies with the global mode off.
+            assertEquals(setOf("com.example.blocked"), SettingsManager.getKeyboardBarHiddenPackages(context))
+            focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT, packageName = "com.example.blocked")
+            assertFalse(visibilityController().allowsSurface())
+        } finally {
+            SettingsManager.setHardwareOnlyMode(context, false)
+            SettingsManager.setKeyboardBarHiddenInApp(context, "com.example.blocked", false)
+        }
+    }
+
+    @Test
+    fun surfaceVeto_hidesAVisibleCaretBadgeAndRestoresItWhenLifted() {
+        val context = RuntimeEnvironment.getApplication()
+        val looper = shadowOf(android.os.Looper.getMainLooper())
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        SettingsManager.setCaretModifierBadgeEnabled(context, true)
+        SettingsManager.setAutoCapitalizeFirstLetter(context, false)
+        try {
+            focusNewField(RecordingInputConnection(), InputType.TYPE_CLASS_TEXT)
+            val badge = getField<Lazy<CaretBadgeController>>(service, "caretBadgeController\$delegate").value
+            fun attached() = getField<Boolean>(badge, "attached")
+            val caret = android.view.inputmethod.CursorAnchorInfo.Builder().setMatrix(android.graphics.Matrix())
+                .setInsertionMarkerLocation(100f, 100f, 115f, 120f,
+                    android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION)
+                .build()
+            tapShift(11_000L)
+            looper.idle()
+            service.onUpdateCursorAnchorInfo(caret)
+            assertTrue("precondition: the armed Shift shows the badge", attached())
+
+            SettingsManager.setHardwareOnlyMode(context, true)
+            looper.idle()
+            assertFalse("the overlay window is removed, so it exposes no node", attached())
+            if (!modifierController().shiftOneShot) tapShift(12_000L)
+            looper.idle()
+            assertTrue("hardware Shift still arms", modifierController().shiftOneShot)
+            service.onUpdateCursorAnchorInfo(caret)
+            assertFalse("an armed modifier shows no badge under the veto", attached())
+
+            SettingsManager.setHardwareOnlyMode(context, false)
+            looper.idle()
+            service.onUpdateCursorAnchorInfo(caret)
+            assertTrue(attached())
+
+            // The per-app veto covers the badge the same way.
+            SettingsManager.setKeyboardBarHiddenInApp(context, "rocks.pkb.plektra.test", true)
+            looper.idle()
+            assertFalse(attached())
+        } finally {
+            SettingsManager.setHardwareOnlyMode(context, false)
+            SettingsManager.setKeyboardBarHiddenInApp(context, "rocks.pkb.plektra.test", false)
+            SettingsManager.setCaretModifierBadgeEnabled(context, false)
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
+        }
+    }
+
+    private fun visibilityController(): KeyboardVisibilityController =
+        getField(service, "keyboardVisibilityController")
+
+    private fun symLayout(): rocks.pkb.plektra.core.SymLayoutController =
+        getField(service, "symLayoutController")
+
+    private fun focusNewField(
+        newRecorder: RecordingInputConnection,
+        inputType: Int = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+        packageName: String = "rocks.pkb.plektra.test",
+        imeOptions: Int = 0,
+        actionId: Int = 0
+    ) {
+        recorder = newRecorder
+        inputConnection = recorder.asProxy()
+        editorInfo = EditorInfo().apply {
+            this.inputType = inputType
+            this.packageName = packageName
+            this.imeOptions = imeOptions
+            this.actionId = actionId
+        }
+        setField(service, "mInputConnection", inputConnection)
+        setField(service, "mStartedInputConnection", inputConnection)
+        setField(service, "mInputEditorInfo", editorInfo)
+        service.onStartInput(editorInfo, false)
+    }
+
+    private fun configureAppEnterOverride(
+        packageName: String,
+        strategy: String,
+        imeOptions: Int = 0,
+        actionId: Int = 0
+    ) {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setAppEnterBehaviorEnabled(context, true)
+        SettingsManager.setAppEnterBehaviorOverrides(
+            context,
+            listOf(
+                SettingsManager.AppEnterBehaviorOverride(
+                    packageName = packageName,
+                    behavior = SettingsManager.ENTER_BEHAVIOR_ENTER_SEND_SHIFT_NEWLINE,
+                    sendStrategy = strategy
+                )
+            )
+        )
+        focusNewField(
+            newRecorder = RecordingInputConnection(),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+            packageName = packageName,
+            imeOptions = imeOptions,
+            actionId = actionId
+        )
+    }
+
+    private fun keyEvent(
+        action: Int,
+        keyCode: Int,
+        downTime: Long,
+        eventTime: Long,
+        metaState: Int = 0,
+        repeatCount: Int = 0
+    ): KeyEvent {
+        return KeyEvent(downTime, eventTime, action, keyCode, repeatCount, metaState)
+    }
+
+    private fun modifierController(): ModifierStateController {
+        return getField(service, "modifierStateController")
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> getField(target: Any, fieldName: String): T {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                val field = cls.getDeclaredField(fieldName)
+                field.isAccessible = true
+                return field.get(target) as T
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            }
+        }
+        error("Field not found: $fieldName")
+    }
+
+    private fun setField(target: Any, fieldName: String, value: Any?) {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                val field: Field = cls.getDeclaredField(fieldName)
+                field.isAccessible = true
+                field.set(target, value)
+                return
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            }
+        }
+        error("Field not found: $fieldName")
+    }
+
+    @Test
+    fun blackberryCurrencyKeyCommitsConfiguredCurrencyOnceThroughRealServiceRouting() {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsManager.setPhysicalKeyboardProfileOverride(context, "Q25")
+        SettingsManager.setPhysicalKeyboardCurrencySymbol(context, "£")
+        setField(service, "physicalKeyboardProfileOverride", "Q25")
+        recorder.committedTexts.clear()
+        assertTrue(service.onKeyDown(KeyEvent.KEYCODE_GRAVE, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_GRAVE)))
+        assertEquals(listOf("£"), recorder.committedTexts)
+    }
+
+    private class RecordingInputConnection {
+        var commitAttempts = 0
+        var commitResult = true
+        var dropCommittedText = false
+        var onCommitted: (() -> Unit)? = null
+        var extractedSelection: Int? = null
+        var extractedOffset = 0
+        var textBeforeCursor: String = ""
+        var sendKeyEventResult: Boolean = true
+        var performEditorActionResult: Boolean = false
+        val committedTexts = mutableListOf<String>()
+        val sentKeyEvents = mutableListOf<KeyEvent>()
+        val editorActions = mutableListOf<Int>()
+        val contextMenuActions = mutableListOf<Int>()
+        val deleteSurroundingTextCalls = mutableListOf<Pair<Int, Int>>()
+
+        fun asProxy(): InputConnection {
+            return Proxy.newProxyInstance(
+                InputConnection::class.java.classLoader,
+                arrayOf(InputConnection::class.java)
+            ) { _, method, args ->
+                if (method.name == "commitText") commitAttempts++
+                when (method.name) {
+                    "commitText" -> if (!commitResult) false else {
+                        val text = args?.getOrNull(0)?.toString()
+                        if (text != null && !dropCommittedText) {
+                            committedTexts += text
+                            textBeforeCursor += text
+                        }
+                        onCommitted?.invoke()
+                        true
+                    }
+                    "deleteSurroundingText" -> {
+                        val before = (args?.getOrNull(0) as? Int) ?: 0
+                        val after = (args?.getOrNull(1) as? Int) ?: 0
+                        deleteSurroundingTextCalls += before to after
+                        if (before > 0 && textBeforeCursor.isNotEmpty()) {
+                            val keep = (textBeforeCursor.length - before).coerceAtLeast(0)
+                            textBeforeCursor = textBeforeCursor.take(keep)
+                        }
+                        true
+                    }
+                    "sendKeyEvent" -> {
+                        val event = args?.getOrNull(0) as? KeyEvent
+                        if (event != null) sentKeyEvents += event
+                        sendKeyEventResult
+                    }
+                    "performEditorAction" -> {
+                        val action = args?.getOrNull(0) as? Int
+                        if (action != null) editorActions += action
+                        performEditorActionResult
+                    }
+                    "performContextMenuAction" -> {
+                        val id = args?.getOrNull(0) as? Int
+                        if (id != null) contextMenuActions += id
+                        true
+                    }
+                    "getTextBeforeCursor" -> {
+                        val count = (args?.getOrNull(0) as? Int) ?: textBeforeCursor.length
+                        textBeforeCursor.takeLast(count)
+                    }
+                    "getExtractedText" -> ExtractedText().apply {
+                        text = textBeforeCursor
+                        startOffset = extractedOffset
+                        selectionStart = extractedSelection ?: textBeforeCursor.length
+                        selectionEnd = extractedSelection ?: textBeforeCursor.length
+                    }
+                    "beginBatchEdit", "endBatchEdit", "finishComposingText" -> true
+                    else -> defaultValue(method.returnType)
+                }
+            } as InputConnection
+        }
+
+        private fun defaultValue(type: Class<*>): Any? {
+            return when {
+                type == Boolean::class.javaPrimitiveType -> false
+                type == Int::class.javaPrimitiveType -> 0
+                type == Long::class.javaPrimitiveType -> 0L
+                type == Float::class.javaPrimitiveType -> 0f
+                type == Double::class.javaPrimitiveType -> 0.0
+                type == Short::class.javaPrimitiveType -> 0.toShort()
+                type == Byte::class.javaPrimitiveType -> 0.toByte()
+                type == Char::class.javaPrimitiveType -> 0.toChar()
+                else -> null
+            }
+        }
+    }
+
+    @Test
+    fun longPress_realBoundaryCallbackRejectedCommit_doesNotReportAlternate() {
+        useLayout("uyghur")
+        SettingsManager.setLongPressModifier(service, "alt")
+        SettingsManager.setLongPressThreshold(service, 50L)
+        SettingsManager.setFrenchPunctuationSpacing(service, true)
+        SettingsManager.setFrenchPunctuationOnlyFrenchLayouts(service, false)
+        recorder.textBeforeCursor = "ب"
+        val manager = getField<AlternateCharacterManager>(service, "alternateCharacterManager")
+        manager.addAltKeyMapping(KeyEvent.KEYCODE_L, "?")
+        val alternates = mutableListOf<Char>()
+        manager.onAltCharInserted = { alternates += it }
+        manager.handleKeyWithAltMapping(KeyEvent.KEYCODE_L,
+            KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_L, 0, KeyEvent.META_SHIFT_ON), false, inputConnection)
+        assertEquals("بلا", recorder.textBeforeCursor)
+        val attemptsBeforeReplacement = recorder.commitAttempts
+        recorder.commitResult = false
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(60, java.util.concurrent.TimeUnit.MILLISECONDS)
+        manager.handleKeyUp(KeyEvent.KEYCODE_L, false)
+        assertEquals("ب", recorder.textBeforeCursor)
+        assertTrue("Real service boundary callback reported rejected alternate: $alternates", alternates.isEmpty())
+        assertEquals("only the handled replacement commit is attempted",
+            attemptsBeforeReplacement + 1, recorder.commitAttempts)
+    }
+
+
+    @Test
+    fun longPress_deferredSpaceMustNotSwallowOpeningBracket() {
+        useLayout("uyghur")
+        SettingsManager.setLongPressModifier(service, "alt")
+        SettingsManager.setLongPressThreshold(service, 50L)
+        SettingsManager.setFrenchPunctuationSpacing(service, false)
+        SettingsManager.setAutoCorrectEnabled(service, false)
+        SettingsManager.setSpaceAfterPunctuation(service, ".")
+        rocks.pkb.plektra.core.DeferredPunctuationSpaceTracker.clear()
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        setField(service, "inputContextState", InputContextState.fromEditorInfo(editorInfo))
+        recorder.textBeforeCursor = "ب"
+        val manager = getField<AlternateCharacterManager>(service, "alternateCharacterManager")
+        manager.addAltKeyMapping(KeyEvent.KEYCODE_PERIOD, "(")
+        val alternates = mutableListOf<Char>()
+        manager.onAltCharInserted = { alternates += it }
+        service.onKeyDown(KeyEvent.KEYCODE_PERIOD, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PERIOD))
+        assertEquals("ب.", recorder.textBeforeCursor)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(60, java.util.concurrent.TimeUnit.MILLISECONDS)
+        service.onKeyUp(KeyEvent.KEYCODE_PERIOD, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_PERIOD))
+        assertEquals("ب (", recorder.textBeforeCursor)
+        assertEquals(listOf('('), alternates)
+    }
+
+
+    @Test
+    fun emojiSearchHeldInSearchIsConsumed() {
+        val picker = openEmojiPickerSearch()
+        val modifier = modifierController()
+        modifier.clearShiftState(resetPressedState = true)
+        val meta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        service.onKeyDown(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 10000L, 10000L, meta))
+        pressKey(KeyEvent.KEYCODE_A, 10050L, meta)
+        service.onKeyUp(KeyEvent.KEYCODE_SHIFT_LEFT, keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 10000L, 10450L))
+        assertEquals("A", searchText(picker))
+        pressKey(KeyEvent.KEYCODE_B, 10500L)
+        assertEquals("Ab", searchText(picker))
+    }
+
+    @Test
+    fun emojiSearchSoftOneShotInSearchIsConsumed() {
+        val picker = openEmojiPickerSearch()
+        val modifier = modifierController()
+        modifier.clearShiftState(resetPressedState = true)
+        modifier.shiftOneShot = true
+        pressKey(KeyEvent.KEYCODE_A, 10000L)
+        assertEquals("A", searchText(picker))
+        pressKey(KeyEvent.KEYCODE_B, 10100L)
+        assertEquals("Ab", searchText(picker))
+    }
+
+    @Test
+    fun emojiSearchOnUyghur_softOneShotTypesTheWholeMultiCharacterLetter() {
+        useLayout("uyghur")
+        val picker = openEmojiPickerSearch()
+        val modifier = modifierController()
+        modifier.clearShiftState(resetPressedState = true)
+        modifier.shiftOneShot = true
+        pressKey(KeyEvent.KEYCODE_L, 10000L)
+        assertEquals("لا", searchText(picker))
+        assertFalse(modifier.shiftOneShot)
+        pressKey(KeyEvent.KEYCODE_L, 10100L)
+        assertEquals("لال", searchText(picker))
+    }
+
+    @Test
+    fun emojiSearchManualLatchSurvivesSearch() {
+        val picker = openEmojiPickerSearch()
+        val modifier = modifierController()
+        modifier.clearShiftState(resetPressedState = true)
+        modifier.capsLockEnabled = true
+        pressKey(KeyEvent.KEYCODE_A,10000L)
+        pressKey(KeyEvent.KEYCODE_B,10100L)
+        assertTrue(modifier.capsLockEnabled)
+    }
+
+    private fun useCalculatorInput() {
+        editorInfo.packageName = "com.google.android.calculator"
+        editorInfo.inputType = EditorInfo.TYPE_NULL
+        setField(service, "inputContextState", InputContextState.fromEditorInfo(editorInfo))
+        modifierController().clearAltState(resetPressedState = true)
+        modifierController().altTapLatches = false
+        setField(service, "isInputViewActive", false)
+        setField(service, "requestedInputViewShown", false)
+        getField<AlternateCharacterManager>(service, "alternateCharacterManager")
+            .addAltKeyMapping(KeyEvent.KEYCODE_W, "1")
+    }
+
+    @Test
+    fun calculatorAltLockSendsRepeatedDigitsAndConsumesOriginalKeyUps() {
+        useCalculatorInput()
+        pressKey(KeyEvent.KEYCODE_ALT_LEFT, 10000L)
+        pressKey(KeyEvent.KEYCODE_ALT_LEFT, 10100L)
+        assertTrue(modifierController().altLatchActive)
+        pressKey(KeyEvent.KEYCODE_W, 10200L)
+        pressKey(KeyEvent.KEYCODE_W, 10300L)
+        assertEquals(listOf(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_1),
+            recorder.sentKeyEvents.map { it.keyCode })
+        assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP, KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP),
+            recorder.sentKeyEvents.map { it.action })
+        assertTrue(modifierController().altLatchActive)
+        pressKey(KeyEvent.KEYCODE_ALT_LEFT, 10400L)
+        assertFalse(modifierController().altLatchActive)
+    }
+
+    @Test
+    fun calculatorHeldAltDigitsTakePriorityOverLauncherShortcuts() {
+        useCalculatorInput()
+        SettingsManager.setQuickLauncherAltShortcutsOutsideTextFields(service, true)
+        val meta = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+        service.onKeyDown(KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, 10000L, 10000L, meta))
+        pressKey(KeyEvent.KEYCODE_W, 10100L, meta)
+        service.onKeyUp(KeyEvent.KEYCODE_ALT_LEFT,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_LEFT, 10000L, 10200L))
+        assertEquals(2, recorder.sentKeyEvents.size)
+        assertTrue(recorder.sentKeyEvents.all { it.keyCode == KeyEvent.KEYCODE_1 && it.metaState == 0 })
+        assertFalse(modifierController().altOneShot)
+        assertFalse(modifierController().altPressed)
+        assertEquals(null, shadowOf(service).nextStartedActivity)
+    }
+
+    @Test
+    fun otherTypeNullAppsKeepTheirExistingAltRouting() {
+        useCalculatorInput()
+        editorInfo.packageName = "com.example.other"
+        SettingsManager.setQuickLauncherAltShortcutsOutsideTextFields(service, false)
+        pressKey(KeyEvent.KEYCODE_ALT_LEFT, 10000L)
+        pressKey(KeyEvent.KEYCODE_ALT_LEFT, 10100L)
+        pressKey(KeyEvent.KEYCODE_W, 10200L)
+        assertTrue(recorder.sentKeyEvents.isEmpty())
+        assertFalse(modifierController().altLatchActive)
+    }
+
+    @Test
+    fun calculatorOperatorsUseTheSameMappingsWithHeldAndLockedAlt() {
+        val mappings = linkedMapOf(
+            KeyEvent.KEYCODE_A to ("*" to KeyEvent.KEYCODE_NUMPAD_MULTIPLY),
+            KeyEvent.KEYCODE_G to ("/" to KeyEvent.KEYCODE_NUMPAD_DIVIDE),
+            KeyEvent.KEYCODE_O to ("+" to KeyEvent.KEYCODE_NUMPAD_ADD),
+            KeyEvent.KEYCODE_I to ("-" to KeyEvent.KEYCODE_NUMPAD_SUBTRACT),
+            KeyEvent.KEYCODE_T to ("(" to KeyEvent.KEYCODE_NUMPAD_LEFT_PAREN),
+            KeyEvent.KEYCODE_Y to (")" to KeyEvent.KEYCODE_NUMPAD_RIGHT_PAREN),
+            KeyEvent.KEYCODE_M to ("." to KeyEvent.KEYCODE_PERIOD),
+            KeyEvent.KEYCODE_N to ("," to KeyEvent.KEYCODE_NUMPAD_COMMA)
+        )
+        for (locked in listOf(false, true)) {
+            useCalculatorInput()
+            SettingsManager.setQuickLauncherAltShortcutsOutsideTextFields(service, true)
+            val manager = getField<AlternateCharacterManager>(service, "alternateCharacterManager")
+            mappings.forEach { (key, mapping) -> manager.addAltKeyMapping(key, mapping.first) }
+            recorder.sentKeyEvents.clear()
+            val meta = if (locked) 0 else KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            if (locked) {
+                pressKey(KeyEvent.KEYCODE_ALT_LEFT, 20000L)
+                pressKey(KeyEvent.KEYCODE_ALT_LEFT, 20100L)
+            } else {
+                service.onKeyDown(KeyEvent.KEYCODE_ALT_LEFT,
+                    keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, 20000L, 20000L, meta))
+            }
+            mappings.keys.forEachIndexed { i, key ->
+                val time = 20200L + i * 100
+                assertTrue(service.onKeyDown(key, keyEvent(KeyEvent.ACTION_DOWN, key, time, time, meta)))
+                // Firmware can report a different modifier state when the character key is released.
+                assertTrue(service.onKeyUp(key, keyEvent(KeyEvent.ACTION_UP, key, time, time + 30, 0)))
+            }
+            val expected = mappings.values.flatMap { listOf(it.second, it.second) }
+            assertEquals(expected, recorder.sentKeyEvents.map { it.keyCode })
+            assertTrue(recorder.sentKeyEvents.all { it.metaState == 0 })
+            assertEquals(0, recorder.commitAttempts)
+            assertFalse(getField<Boolean>(service, "isInputViewActive"))
+            assertFalse(getField<Boolean>(service, "requestedInputViewShown"))
+            assertEquals(null, shadowOf(service).nextStartedActivity)
+            if (!locked) {
+                service.onKeyUp(KeyEvent.KEYCODE_ALT_LEFT,
+                    keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ALT_LEFT, 20000L, 21500L))
+                assertFalse(modifierController().altOneShot)
+            }
+        }
+    }
+
+    @Test
+    fun calculatorOneShotRepeatsTheResolvedCharacterUntilKeyUp() {
+        useCalculatorInput()
+        pressKey(KeyEvent.KEYCODE_ALT_LEFT, 30000L)
+        service.onKeyDown(KeyEvent.KEYCODE_W,
+            keyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_W, 30100L, 30100L))
+        assertFalse(modifierController().altOneShot)
+        val repeat = KeyEvent(30100L, 30200L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_W, 1)
+        assertTrue(service.onKeyDown(KeyEvent.KEYCODE_W, repeat))
+        assertTrue(service.onKeyUp(KeyEvent.KEYCODE_W,
+            keyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_W, 30100L, 30300L)))
+        assertEquals(List(4) { KeyEvent.KEYCODE_1 }, recorder.sentKeyEvents.map { it.keyCode })
+    }
+
+    @Test
+    fun calculatorUnmappedAltDoesNotOpenShortcutAssignment() {
+        useCalculatorInput()
+        SettingsManager.setQuickLauncherAltShortcutsOutsideTextFields(service, true)
+        getField<AlternateCharacterManager>(service, "alternateCharacterManager").removeAltKeyMapping(KeyEvent.KEYCODE_A)
+        pressKey(KeyEvent.KEYCODE_ALT_LEFT, 30000L)
+        pressKey(KeyEvent.KEYCODE_A, 30100L)
+        assertEquals(null, shadowOf(service).nextStartedActivity)
+    }
+
+}

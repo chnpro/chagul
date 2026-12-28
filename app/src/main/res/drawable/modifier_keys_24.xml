@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2026-12-27 Chagul private review · OpenAI Codex · E07a
+Chagul proposal adapted from the 8-5-12 Ideas.java drawings and new geometry.
+No font input. 우하단 #, 네 부분 분리
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.5" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M2.1,6 L6,2 9.9,6 H7.7 V10 H4.3 V6 Z" />
+    <path android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.75" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M14.4,7.7 L18.1,3.7 21.8,7.7" />
+    <path android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.5" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M2,14.9 H4.2 L7.6,21 H10 M8.2,14.9 H10" />
+    <path android:fillColor="@android:color/transparent" android:strokeColor="@android:color/white" android:strokeWidth="1.15" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M14.3,16.992 h7.2 M14.3,19.368 h7.2 M17.108,14.4 L15.956,21.6 M19.844,14.4 L18.692,21.6" />
+</vector>

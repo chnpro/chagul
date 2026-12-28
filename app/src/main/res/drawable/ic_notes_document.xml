@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2026-12-27 Chagul private review · OpenAI Codex · D09
+Derived from Google Material Icons / Symbols, Apache License 2.0. See accompanying LICENSE.
+Source https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/android/description/materialsymbolsoutlined/description_24px.xml
+SHA-256 5b98cf8276cf644fa1e5c8a1e06ee5e1dc1e421454c66f7f6f77de416498bdc4
+Edited for Android rendering and Chagul sizing, colors and direction. 정수·유한소수 절대좌표 24단위 · 960 좌표 ÷40 · 표본 tint 대신 기존 앱 색 사용
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M8,18 L16,18 L16,16 L8,16 L8,18 Z M8,14 L16,14 L16,12 L8,12 L8,14 Z M6,22 Q5.175,22 4.5875,21.4125 Q4,20.825 4,20 L4,4 Q4,3.175 4.5875,2.5875 Q5.175,2 6,2 L14,2 L20,8 L20,20 Q20,20.825 19.4125,21.4125 Q18.825,22 18,22 L6,22 Z M13,9 L13,4 L6,4 Q6,4 6,4 Q6,4 6,4 L6,20 Q6,20 6,20 Q6,20 6,20 L18,20 Q18,20 18,20 Q18,20 18,20 L18,9 L13,9 Z M6,4 L6,4 L6,9 L6,9 L6,4 L6,9 L6,9 L6,20 Q6,20 6,20 Q6,20 6,20 L6,20 Q6,20 6,20 Q6,20 6,20 L6,4 Q6,4 6,4 Q6,4 6,4 Z" android:fillType="evenOdd" />
+</vector>

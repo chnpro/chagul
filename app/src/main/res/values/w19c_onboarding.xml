@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w19c_debug_subject">%1$s Keyboard Debug Export</string>
+    <string name="w19c_event_origin">Origin: %1$s</string>
+    <string name="w19c_event_layout">Layout: %1$s</string>
+    <string name="w19c_event_unicode">raw=%1$s effective=%2$s</string>
+    <string name="w19c_version_current">current</string>
+    <string name="w19c_shortcut_app">app shortcut</string>
+    <string name="w19c_shortcut_other">shortcut</string>
+    <string name="w19c_release_49">Redesigned Settings are searchable, directly linkable, and more reliable to navigate.</string>
+    <string name="w19c_release_50">Plektra fits the Titan 2 Elite’s rounded display more cleanly. Clicks keyboards gain dedicated controls and more reliable input.</string>
+    <string name="w19c_release_51">The on-screen keyboard adds custom themes, presets, software modifiers, a number row, and better accessibility.</string>
+    <string name="w19c_release_66">Snippets, emoji and symbol shortcodes, and refined punctuation rules speed up recurring input.</string>
+    <string name="w19c_release_67">Suggestions can use multiple dictionaries and locally learned next-word sequences.</string>
+    <string name="w19c_release_68">New language resources, including Greek, accompany updated Unicode and emoji data.</string>
+    <string name="w19c_release_74">Candidate and emoji surfaces are more reliable; imports, backup archives, and custom typing sounds receive stricter validation.</string>
+    <string name="w19c_devs_choice_warning">Applying these recommendations immediately switches the app language to the system default, replaces the saved layout list with QWERTZ alone, and changes other settings including trackpad gestures and word suggestions.</string>
+</resources>

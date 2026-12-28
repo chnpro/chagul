@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2026-12-27 Chagul private review · OpenAI Codex · D16
+Derived from Google Material Icons / Symbols, Apache License 2.0. See accompanying LICENSE.
+Source https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/android/visibility/materialsymbolsoutlined/visibility_24px.xml
+SHA-256 8fd525718044a61166c10e21ad72a5382d33935bcd11a337ff2284eacb54a950
+Edited for Android rendering and Chagul sizing, colors and direction. 정수·유한소수 절대좌표 24단위 · 960 좌표 ÷40 · 표본 tint 대신 기존 앱 색 사용
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M12,16 Q13.875,16 15.1875,14.6875 Q16.5,13.375 16.5,11.5 Q16.5,9.625 15.1875,8.3125 Q13.875,7 12,7 Q10.125,7 8.8125,8.3125 Q7.5,9.625 7.5,11.5 Q7.5,13.375 8.8125,14.6875 Q10.125,16 12,16 Z M12,14.2 Q10.875,14.2 10.0875,13.4125 Q9.3,12.625 9.3,11.5 Q9.3,10.375 10.0875,9.5875 Q10.875,8.8 12,8.8 Q13.125,8.8 13.9125,9.5875 Q14.7,10.375 14.7,11.5 Q14.7,12.625 13.9125,13.4125 Q13.125,14.2 12,14.2 Z M12,19 Q8.35,19 5.35,16.9625 Q2.35,14.925 1,11.5 Q2.35,8.075 5.35,6.0375 Q8.35,4 12,4 Q15.65,4 18.65,6.0375 Q21.65,8.075 23,11.5 Q21.65,14.925 18.65,16.9625 Q15.65,19 12,19 Z M12,11.5 Q12,11.5 12,11.5 Q12,11.5 12,11.5 Q12,11.5 12,11.5 Q12,11.5 12,11.5 Q12,11.5 12,11.5 Q12,11.5 12,11.5 Q12,11.5 12,11.5 Q12,11.5 12,11.5 Z M12,17 Q14.825,17 17.1875,15.5125 Q19.55,14.025 20.8,11.5 Q19.55,8.975 17.1875,7.4875 Q14.825,6 12,6 Q9.175,6 6.8125,7.4875 Q4.45,8.975 3.2,11.5 Q4.45,14.025 6.8125,15.5125 Q9.175,17 12,17 Z" />
+</vector>

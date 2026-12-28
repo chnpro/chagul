@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_notice">Save newly copied text in local history while an ordinary editor is active? New installs keep unpinned text for 24 hours and skip items marked sensitive. A sensitive copy removes a matching saved item under that default. Apps can leave passwords unmarked. Existing retention choices still apply. In Advanced settings you can change retention, stop saving or delete entries. Turning history off keeps existing entries until they expire. Paste works either way.</string>
+    <string name="history_current">%1$s %2$s</string>
+    <string name="history_until_deleted">Unpinned items are kept until deleted.</string>
+    <string name="history_normal_for">Unpinned items are kept for %1$s.</string>
+    <string name="history_sensitive_off">Items marked sensitive are not saved.</string>
+    <string name="history_sensitive_for">Items marked sensitive are kept for %1$s.</string>
+    <plurals name="history_hours">
+        <item quantity="one">%1$d hour</item>
+        <item quantity="other">%1$d hours</item>
+    </plurals>
+    <plurals name="history_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <string name="history_enable">Enable history</string>
+    <string name="history_skip">Skip and leave off</string>
+    <string name="history_off">History off</string>
+    <string name="history_never">Do not save</string>
+    <string name="history_delete_notice">These controls delete local history only. Clearing from the keyboard also clears the Android clipboard. The recent list is saved separately after successful input in ordinary fields.</string>
+    <string name="history_clear_regular">Delete unpinned clipboard history</string>
+    <string name="history_clear_pinned">Delete all clipboard history including pins</string>
+    <string name="clear_recents_notice">Clear recent emoji, symbols and kaomoji</string>
+    <string name="learning_notice">Dictionary suggestions require available words. Without a base dictionary, only local entries may appear. Personalization and automatic learning require separate choices on this installation. Select them again if an old setting is unconfirmed. Turning either off clears unfinished word counts, keeping saved words, exclusions and next-word history.</string>
+    <string name="zip_notice">This unencrypted ZIP can include settings, layouts, personal and learned words, blocked words, snippets, notes, calibration, theme photos, custom sounds and added dictionaries. Keep it somewhere private. Clipboard entries, recent items, usage and count databases, practice sessions, voice keys and statistics, local permissions and confirmations are excluded. Automatic backup and device transfer omit mixed settings. Use this ZIP to move them.</string>
+    <string name="restore_supported_items">Restore supported items</string>
+    <string name="restore_group_words">Dictionary entries or exclusions</string>
+    <string name="restore_group_notes">Notes</string>
+    <string name="restore_group_layouts">Layouts or key mappings</string>
+    <string name="restore_group_dictionaries">Dictionary files or references</string>
+    <string name="restore_group_photos">Theme images</string>
+    <string name="restore_inventory">Inspected ZIP contains %1$d setting entries and %2$d data files. Only supported items will be applied.</string>
+    <string name="restore_overwrite">Full and partial restore can both overwrite existing settings, personal data and files. Partial applies all supported items present. It does not let you pick individual items. Missing settings generally stay unchanged. Full also resets missing language switch and layout choices where indicated below. Imported shortcuts can reset their options. Local permissions stay here. History, learning and voice may require confirmation again. Cancel to leave everything unchanged.</string>
+    <string name="debug_review">Review before sharing</string>
+    <string name="debug_notice">Review device, version, selected settings, timings and optional gesture and suggestion metadata below. Close to cancel.</string>
+    <string name="voice_system">When you start dictation, the Android system recognizer processes speech and may use the network. Chagul leaves the language unspecified if neither the input nor the device language is usable.</string>
+    <string name="voice_futo">Starting voice input switches to the FUTO keyboard. That app controls the microphone and enters results in this editor. Its processing and cancellation rules apply.</string>
+    <string name="voice_limits">Confirm, then start again to use this mode. Cancel here to send nothing. During dictation in this keyboard, use Back or Esc to cancel. Already sent data cannot be recalled. Offline operation, remote deletion and retention periods are not guaranteed.</string>
+    <string name="voice_confirm">Confirm this mode</string>
+    <string name="voice_key_notice">You can remove saved keys and old voice usage totals here. Deletion affects this device only and cannot be undone.</string>
+    <string name="lookup_notice">Use the file import button in dictionary or layout settings. Online lists and downloads are unavailable in this version.</string>
+    <string name="dictionary_offline">No base dictionary is bundled or installed. You can type, use a personal dictionary or import a file. This version does not fetch lists or download dictionaries.</string>
+    <string name="unavailable_label">%1$s (unavailable)</string>
+    <string name="training_word_missing">Word lists are unavailable. Only available exercises can start.</string>
+    <string name="training_notice">Only this practice session records targets and typed text, edits, touch coordinates, keys, timing, keyboard layout, device and posture information. Saved JSON files stay in the private typing-training folder. Delete one or all below. Calibration has its own reset. Exported copies must be deleted separately.</string>
+    <string name="training_clear">Delete all practice sessions</string>
+    <string name="training_delete_confirm">Delete %1$d saved sessions? Calibration and exported copies will stay.</string>
+    <string name="training_delete_error">Some sessions could not be deleted. Check the list.</string>
+    <string name="about_privacy_guide">Privacy guide</string>
+    <string name="about_licenses">Notices and licenses</string>
+    <string name="about_document_error">Unable to open this document.</string>
+    <string name="about_changes">Independent Korean edition by chnpro, separate from the official Plektra release. Changes on 23–26 Dec 2026 include branding, Korean input, local data controls, restore safeguards and notices.</string>
+    <string name="calibration_legacy_notice">Older sessions that need a missing word list cannot be replayed. Only profiles with new measurements are updated.</string>
+    <string name="calibration_unchanged">No calibration changes were saved. Check that you have usable touch recordings and readable profiles.</string>
+    <string name="voice_unavailable">This version does not connect to OpenAI or OpenRouter. Choose Android or FUTO to dictate.</string>
+    <string name="voice_revoke">Withdraw voice confirmation</string>
+    <string name="voice_remove_saved_key">Remove saved %1$s key</string>
+    <string name="voice_remove_usage">Delete previous voice usage totals</string>
+</resources>

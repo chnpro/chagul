@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2026-12-27 Chagul private review · OpenAI Codex · E03a
+Chagul proposal adapted from the 8-5-12 Ideas.java drawings and new geometry.
+No font input. 화살촉과 몸통을 2.9 한 경로로 묶어 교차부의 알파 누적 방지
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="?android:attr/colorControlNormal" android:strokeWidth="2.9" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M5.8,19.4 V4.6 L18.2,19.4 V4.6 M15.35,7.65 L18.2,4.6 21.05,7.65" />
+</vector>
