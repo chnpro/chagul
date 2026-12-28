@@ -4,25 +4,60 @@
 
 Android 10 이상 · Titan 2 Elite · `Chagul-1.0.0-code2.apk` · versionCode 2
 
-[설치 안내](#처음-설치하고-원래-키보드로-돌아가기) · [릴리스 노트](https://github.com/chnpro/chagul/releases/tag/v1.0.0) · [대응 소스 ZIP](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2-source.zip) · [English](#english-summary)
+[주요 기능과 설정 위치](#주요-기능과-설정-위치) · [릴리스 노트](https://github.com/chnpro/chagul/releases/tag/v1.0.0) · [대응 소스 ZIP](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2-source.zip) · [English](#english-summary)
 
 챠글은 [Plektra](https://github.com/pkb-rocks/plektra)를 너무 쓰고 싶었던 한국인이 결국 직접 한글 입력 기능을 넣어 만든 Android 키보드입니다.
 
-Titan 2 Elite의 물리 키보드에서 두벌식 한글을 입력하고 영어로 전환할 수 있는 Android 키보드입니다. chnpro가 Plektra를 바탕으로 만든 독립 프로젝트입니다. 원 프로젝트나 기기 제조사의 공식 제품과는 별개입니다.
+원 프로젝트나 기기 제조사의 공식 제품과는 별개입니다.
 
 [알려진 제한](#알려진-제한) · [문의와 문제 제보](#문의와-문제-제보) · [미서명 빌드](#개발-환경과-미서명-빌드)
 
-- 쌍 자·모음 더블탭 입력, 네비게이션(Nav) 모드, QuickLauncher와 키별 동작을 설정할 수 있습니다.
 - 기본 사전 없이 한글을 입력하고 개인 사전에 단어를 등록할 수 있습니다. 기존 자료를 쓰거나 사전·배열 파일을 직접 가져올 수 있습니다. 앱에서 목록을 갱신하거나 내려받는 기능은 제공하지 않습니다.
 - 전용 Clicks 접근성 서비스는 포함하지 않습니다. 기기와 키 배열에 따라 사용할 수 있는 동작이 다릅니다.
 
-## 처음 설치하고 원래 키보드로 돌아가기
+## 주요 기능과 설정 위치
 
-1. 쓰던 키보드는 켜 두세요. 나중에 돌아갈 수 있도록 현재 언어와 배열을 확인해 두세요.
-2. [챠글 APK](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2.apk)를 다운로드해 파일을 열고 설치하세요. 챠글을 처음 설치하는데 기존 앱을 교체하라는 안내가 나오면 설치를 멈추세요. 기존 앱이나 데이터를 삭제할 필요는 없습니다.
-3. Chagul 챠글을 열고 안내에 따라 Android 키보드 관리에서 활성화한 뒤 입력기로 선택하세요. 필요한 경우 챠글의 입력 언어에서 한국어 두벌식과 영어(미국) QWERTY를 활성화하세요.
-4. 빈 메모에서 한글을 입력한 뒤 영어로 전환해 보세요. Ctrl+Space로 배열 전환을 켰다면 등록한 순서대로 전환됩니다.
-5. 문제가 있으면 입력을 멈추고 Android 입력기 선택 메뉴에서 원래 키보드와 언어·배열을 먼저 선택하세요. 키보드 관리에서 이번에 켠 챠글만 끄고 원래 선택이 유지되는지 확인하세요.
+### 1. 더블탭으로 쌍자음과 ㅒ·ㅖ 입력
+
+**챠글 설정 → 스마트 입력 기능 → 한국어 입력 → 쌍 자·모음 더블탭 입력**
+
+표준 두벌식에서 이 기능을 켜면 같은 물리 키를 빠르게 두 번 눌러 ㄲ·ㄸ·ㅃ·ㅆ·ㅉ·ㅒ·ㅖ를 입력할 수 있어요. **더블탭 판정 시간**은 타자 속도에 맞춰 조절하세요. ‘학교’가 ‘하꾜’로 나오면 시간을 줄이고, 두 번 눌러도 쌍자음이 잘 안 나오면 늘려 보세요.
+
+### 2. 키 하나로 한영 전환
+
+**챠글 설정 → 입력 언어 → 배열 전환 단축키**
+
+한국어 두벌식과 영어 QWERTY를 활성화한 뒤 아래처럼 설정하세요.
+
+1. **첫 번째 입력 스타일**은 한국어, **두 번째 입력 스타일**은 영어로 선택하세요.
+2. **전환 키**를 누르고 Fn처럼 다른 기능에 쓰지 않는 키를 짧게 눌렀다 뗀 뒤 **이 키 사용**을 누르세요.
+3. **사용자 지정 언어 전환**을 켜세요.
+
+등록한 키를 짧게 누르면 두 언어가 번갈아 선택돼요. 여러 배열을 순서대로 바꾸려면 같은 화면에서 **Ctrl+Space** 같은 조합을 설정할 수도 있어요.
+
+### 3. QuickLauncher로 앱 검색
+
+**챠글 설정 → Chagul 챠글 QuickLauncher → 할당된 런처 키**
+
+기본 단축키는 **SYM+Space**예요. SYM을 누른 채 Space를 누르고 ‘카카오톡’처럼 앱 이름을 한글로 검색해 보세요. 원하는 앱이 첫 번째에 나오면 **Enter**로 열 수 있어요. 실행 키는 위 메뉴에서 바꿀 수 있어요. 입력란에서도 열려면 QuickLauncher 설정에서 **SYM 키 단축키**와 **입력란에서 허용**을 켜세요.
+
+### 4. 문자 키를 방향키로 쓰기
+
+**챠글 설정 → 네비게이션(Nav) 모드**
+
+기본 설정에서는 입력란 밖에서 **Ctrl**을 두 번 누르면 **E(↑) · S(←) · D(↓) · F(→)** 키가 방향키로 작동해요. Ctrl을 한 번 더 누르면 모드가 꺼져요.
+
+글을 쓰면서 커서를 옮기려면 **Ctrl을 누르고 있는 동안 네비게이션(Nav) 모드 사용**을 켜세요. Ctrl을 누른 채 S나 F를 누르면 커서가 왼쪽이나 오른쪽으로 이동해요.
+
+### 5. 단축문자로 자주 쓰는 문구 입력
+
+**챠글 설정 → 스마트 입력 기능 → 문구 확장**
+
+예를 들어 **ㄱㅅ**을 입력하고 **Space**를 누르면 **감사합니다**로 바뀌게 할 수 있어요.
+
+1. **접두사 없이 단축문자 치환**을 켜세요.
+2. **단축문자 관리 → ＋**에서 단축문자에 ‘ㄱㅅ’, 치환 문구에 ‘감사합니다’를 입력하세요.
+3. 이 문구의 **접두사 없이 치환 허용**도 켜고 저장하세요.
 
 ## 내 정보는 어떻게 처리되나요?
 
@@ -62,15 +97,59 @@ Android 받아쓰기를 시작하면 시스템 인식기가 음성을 처리합�
 
 Chagul is what happens when a Korean developer wants to use [Plektra](https://github.com/pkb-rocks/plektra) so badly they end up adding Korean input support themselves.
 
-Chagul 챠글 is an independent Android keyboard maintained by chnpro. It builds on Plektra and focuses on Korean two-set typing on the Titan 2 Elite. Version 1.0.0 (version code 2) supports Android 10 and later. It excludes the dedicated Clicks accessibility service. You can configure Double-tap Korean keys, Nav Mode, QuickLauncher and individual key actions.
+Chagul is independent of the upstream project and the device manufacturer.
 
-Keep your previous keyboard enabled and note its language and layout. [Download the Chagul APK](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2.apk), open the file and install it. If Android asks to replace an app on your first Chagul installation, stop. Keep your existing apps and data. Enable Chagul in Android keyboard settings and select it. Enable Korean two-set and US English QWERTY as needed. Try them in a blank note. To return, select the original keyboard, language and layout before disabling only the Chagul keyboard you enabled. Check the selection again.
+### Features and settings
+
+#### 1. Double-tap Korean keys
+
+**Chagul settings → Smart Features → Korean input → Double-tap Korean keys**
+
+Turn this on for the standard Korean two-set layout. Tap the same physical key twice to type ㄲ, ㄸ, ㅃ, ㅆ, ㅉ, ㅒ or ㅖ. Shorten the **Double-tap interval** if 학교 comes out as 하꾜. Lengthen it if your double taps don’t register.
+
+#### 2. Switch between Korean and English with one key
+
+**Chagul settings → Input Languages → Layout Switch Shortcuts**
+
+Enable Korean two-set and English QWERTY first.
+
+1. Choose Korean for **First input style** and English for **Second input style**.
+2. Select **Switch key**, briefly press an unused physical key such as Fn, then choose **Use key**.
+3. Turn on **Custom language switch**.
+
+Tap your chosen key to switch between the two languages. You can also set up **Ctrl+Space** on the same screen to cycle through multiple layouts.
+
+#### 3. Find apps with QuickLauncher
+
+**Chagul settings → Chagul 챠글 QuickLauncher → Assigned launcher keys**
+
+With the default shortcut, hold **SYM** and press **Space**. Search for an app by name, including names in Korean. Press **Enter** to open the first result. You can change the launcher key here. To use the shortcut while typing, turn on **SYM key shortcuts** and **Allow in text fields** in QuickLauncher settings.
+
+#### 4. Use letter keys as arrow keys
+
+**Chagul settings → Nav Mode**
+
+Outside a text field, tap **Ctrl** twice. The default arrow keys are **E (up), S (left), D (down) and F (right)**. Tap Ctrl once more to exit.
+
+To move the cursor while typing, enable **Ctrl-hold navigation**. Hold Ctrl and press S to move left or F to move right.
+
+#### 5. Expand shortcuts into phrases
+
+**Chagul settings → Smart Features → Text expansion**
+
+For example, type **ㄱㅅ** and press **Space** to insert **감사합니다** (“Thank you”).
+
+1. Turn on **Expand snippets without a prefix**.
+2. Go to **Manage snippets → ＋**. Enter ㄱㅅ in **Shortcut** and 감사합니다 in **Replacement text**.
+3. Enable **Allow expansion without a prefix** for this snippet and save it.
+
+### Verification and known limitations
 
 **At launch, we had not tested version code 2 on a physical device.** Before adding the contact details, we installed a private copy of version 1.0.0 (version code 1) on one Titan 2 Elite and confirmed the icon, privacy guide, notices, credits and the component inventory share sheet. Chagul remained disabled as an input method. We did not test typing, language switching, automatic transfers or initial settings on that build.
 
 Wait for the cursor to return after closing QuickLauncher. An emulator missed the first character in this situation. Repeated read errors on large clipboard items may hide later entries. Backups containing legacy French correction tables with duplicate keys may fail. Keep the originals.
 
-You can use Korean and your personal dictionary without a base dictionary. Import dictionaries and layouts locally. This release does not request Android’s INTERNET permission. Android dictation uses the system speech recognizer. Starting voice input with FUTO selected switches to the enabled FUTO keyboard. The recognizer, other keyboards, document providers and browsers may use their own network connections. Clipboard history, personalization and automatic learning are off on a fresh install. Paste works with history off. Manual ZIP backups are unencrypted. Read the [privacy guide](app/src/main/assets/common/privacy.md) before sharing files.
+You can use Korean and your personal dictionary without a base dictionary. Import dictionaries and layouts locally. The dedicated Clicks accessibility service is not included. This release does not request Android’s INTERNET permission. Android dictation uses the system speech recognizer. Starting voice input with FUTO selected switches to the enabled FUTO keyboard. The recognizer, other keyboards, document providers and browsers may use their own network connections. Clipboard history, personalization and automatic learning are off on a fresh install. Paste works with history off. Manual ZIP backups are unencrypted. Read the [privacy guide](app/src/main/assets/common/privacy.md) before sharing files.
 
 See the D1 icon notice in [Notices and licenses](THIRD_PARTY_NOTICES.md). The permission takes effect on official publication of a release containing the notice and covers only the rights chnpro can license in the finished PNGs.
 
@@ -164,7 +243,7 @@ python3 scripts/test_verify_kr_sbom.py -v
 
 ## 대응 소스와 배포
 
-[1.0.0 릴리스](https://github.com/chnpro/chagul/releases/tag/v1.0.0)에서 서명된 APK와 같은 버전의 [대응 소스 ZIP](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2-source.zip)을 제공합니다. 빌드 설정과 스크립트, 이용 조건이 들어 있습니다. 원본 리비전은 [v1.0.0](https://github.com/chnpro/chagul/tree/v1.0.0)입니다. 공개 후 기본 브랜치의 설치 안내를 수정했으므로 배포 당시 소스가 필요하면 대응 소스 ZIP을 받으세요.
+[1.0.0 릴리스](https://github.com/chnpro/chagul/releases/tag/v1.0.0)에서 서명된 APK와 같은 버전의 [대응 소스 ZIP](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2-source.zip)을 제공합니다. 빌드 설정과 스크립트, 이용 조건이 들어 있습니다. 원본 리비전은 [v1.0.0](https://github.com/chnpro/chagul/tree/v1.0.0)입니다. 공개 후 기본 브랜치의 README를 수정했으므로 배포 당시 소스가 필요하면 대응 소스 ZIP을 받으세요.
 
 <details>
 <summary>파일 무결성 확인(선택) · Optional file verification</summary>
