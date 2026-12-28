@@ -1,10 +1,14 @@
 # Chagul 챠글
 
+## [⬇ 챠글 1.0.0 APK 바로 다운로드 · Download APK](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2.apk)
+
+Android 10 이상 · Titan 2 Elite · `Chagul-1.0.0-code2.apk` · versionCode 2
+
+[설치 안내](#처음-설치하고-원래-키보드로-돌아가기) · [릴리스 노트](https://github.com/chnpro/chagul/releases/tag/v1.0.0) · [대응 소스 ZIP](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2-source.zip) · [English](#english-summary)
+
 Titan 2 Elite의 물리 키보드에서 두벌식 한글을 입력하고 영어로 전환할 수 있는 Android 키보드입니다. chnpro가 Plektra를 바탕으로 만든 독립 프로젝트입니다. 원 프로젝트나 기기 제조사의 공식 제품과는 별개입니다.
 
-**첫 출시 후보 1.0.0 · versionCode 2** · Android 10 이상 · 일반판 한 종류
-
-[설치와 복귀](#처음-설치하고-원래-키보드로-돌아가기) · [알려진 제한](#알려진-제한) · [문의와 문제 제보](#문의와-문제-제보) · [English summary](#english-summary) · [미서명 빌드](#개발-환경과-미서명-빌드)
+[알려진 제한](#알려진-제한) · [문의와 문제 제보](#문의와-문제-제보) · [미서명 빌드](#개발-환경과-미서명-빌드)
 
 - 쌍 자·모음 더블탭 입력, 네비게이션(Nav) 모드, QuickLauncher와 키별 동작을 설정할 수 있습니다.
 - 기본 사전 없이 한글을 입력하고 개인 사전에 단어를 등록할 수 있습니다. 기존 자료를 쓰거나 사전·배열 파일을 직접 가져올 수 있습니다. 앱에서 목록을 갱신하거나 내려받는 기능은 제공하지 않습니다.
@@ -12,8 +16,8 @@ Titan 2 Elite의 물리 키보드에서 두벌식 한글을 입력하고 영어�
 
 ## 처음 설치하고 원래 키보드로 돌아가기
 
-1. 쓰던 키보드는 켜 두고 Android 입력기 선택 메뉴에서 원래 키보드와 언어·배열을 확인하세요. 현재는 설치용 APK를 배포하기 전입니다.
-2. 공개 후에는 해당 릴리스의 **서명된 APK**와 게시된 SHA-256이 일치하는지 확인한 뒤 설치하세요. 처음 설치하는데 앱 교체를 요청하거나 파일 지문이 다르면 중단하세요. 기존 키보드를 삭제하거나 데이터를 지울 필요가 없습니다.
+1. 쓰던 키보드는 켜 두세요. 나중에 돌아갈 수 있도록 현재 언어와 배열을 확인해 두세요.
+2. [챠글 APK](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2.apk)를 다운로드해 파일을 열고 설치하세요. 챠글을 처음 설치하는데 기존 앱을 교체하라는 안내가 나오면 설치를 멈추세요. 기존 앱이나 데이터를 삭제할 필요는 없습니다.
 3. Chagul 챠글을 열고 안내에 따라 Android 키보드 관리에서 활성화한 뒤 입력기로 선택하세요. 필요한 경우 챠글의 입력 언어에서 한국어 두벌식과 영어(미국) QWERTY를 활성화하세요.
 4. 빈 메모에서 한글을 입력한 뒤 영어로 전환해 보세요. Ctrl+Space로 배열 전환을 켰다면 등록한 순서대로 전환됩니다.
 5. 문제가 있으면 입력을 멈추고 Android 입력기 선택 메뉴에서 원래 키보드와 언어·배열을 먼저 선택하세요. 키보드 관리에서 이번에 켠 챠글만 끄고 원래 선택이 유지되는지 확인하세요.
@@ -29,6 +33,8 @@ Android 받아쓰기를 시작하면 시스템 인식기가 음성을 처리합�
 설정 → 앱 정보 → 개인정보 안내에서 보관·삭제와 공유 범위를 확인하세요. [한국어 안내](app/src/main/assets/common/privacy-ko.md)와 [English guide](app/src/main/assets/common/privacy.md)를 읽는 것만으로 개별 기능에 동의하게 되지는 않습니다.
 
 ## 확인한 범위
+
+**공개한 1.0.0(코드 2)은 출시 당시 실기기에서 시험하지 않았습니다.**
 
 전용 문의처를 추가하기 전의 비공개 일반판 1.0.0을 Titan 2 Elite 한 대에 새로 설치해 기본 ㅊ 아이콘, 앱 정보의 개인정보 안내·고지·크레딧과 구성 명세 내보내기 선택창을 확인했습니다. 공유 대상을 선택하지 않았습니다. 이때 원래 키보드를 계속 사용했고 챠글 입력기는 켜지 않았습니다. 이 일반판의 실제 한영 입력·전환, 자동 이전이나 초기 설정값은 실기기에서 확인하지 않았습니다. 위 기본 동작 설명은 코드와 시험에 근거합니다.
 
@@ -52,11 +58,11 @@ Android 받아쓰기를 시작하면 시스템 인식기가 음성을 처리합�
 
 ## English summary
 
-Chagul 챠글 is an independent Android keyboard maintained by chnpro. It builds on Plektra and focuses on Korean two-set typing on the Titan 2 Elite. The first release candidate is 1.0.0 (version code 2) for Android 10 and later. It excludes the dedicated Clicks accessibility service. You can configure Double-tap Korean keys, Nav Mode, QuickLauncher and individual key actions.
+Chagul 챠글 is an independent Android keyboard maintained by chnpro. It builds on Plektra and focuses on Korean two-set typing on the Titan 2 Elite. Version 1.0.0 (version code 2) supports Android 10 and later. It excludes the dedicated Clicks accessibility service. You can configure Double-tap Korean keys, Nav Mode, QuickLauncher and individual key actions.
 
-Keep your previous keyboard enabled and note its language and layout. When the release is available, compare the APK name and SHA-256 with the published values. Stop on a mismatch or an unexpected replacement prompt during a new installation. Install the APK, enable Chagul in Android keyboard settings and select it. Enable Korean two-set and US English QWERTY as needed. Try them in a blank note. To return, select the original keyboard, language and layout before disabling only the Chagul keyboard you enabled. Check the selection again.
+Keep your previous keyboard enabled and note its language and layout. [Download the Chagul APK](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2.apk), open the file and install it. If Android asks to replace an app on your first Chagul installation, stop. Keep your existing apps and data. Enable Chagul in Android keyboard settings and select it. Enable Korean two-set and US English QWERTY as needed. Try them in a blank note. To return, select the original keyboard, language and layout before disabling only the Chagul keyboard you enabled. Check the selection again.
 
-Before adding the contact details, we installed a private copy of version 1.0.0 on one Titan 2 Elite and confirmed the icon, privacy guide, notices, credits and the component inventory share sheet. Chagul remained disabled as an input method. We did not test typing, language switching, automatic transfers or initial settings on that build.
+**At launch, we had not tested version code 2 on a physical device.** Before adding the contact details, we installed a private copy of version 1.0.0 (version code 1) on one Titan 2 Elite and confirmed the icon, privacy guide, notices, credits and the component inventory share sheet. Chagul remained disabled as an input method. We did not test typing, language switching, automatic transfers or initial settings on that build.
 
 Wait for the cursor to return after closing QuickLauncher. An emulator missed the first character in this situation. Repeated read errors on large clipboard items may hide later entries. Backups containing legacy French correction tables with duplicate keys may fail. Keep the originals.
 
@@ -80,7 +86,7 @@ For a bug report, include the app and Android versions, layout, feature, steps u
 |---|---|
 | 배포 구성 | `stableNoAccessibilityRelease` |
 | 설치 ID | `io.github.chnpro.chagul` |
-| 버전 | 1.0.0 · versionCode 2 · 첫 출시 후보 |
+| 버전 | 1.0.0 · versionCode 2 · 첫 정식 출시 |
 | SDK | minSdk 29, targetSdk 36, compileSdk 36 |
 | 도구 | JDK 17, Android SDK 플랫폼 36, Build Tools 36.0.0, Gradle 8.13 래퍼 |
 
@@ -108,7 +114,7 @@ python3 scripts/test_verify_kr_sbom.py -v
 ./gradlew --offline --no-daemon --console=plain -PCHAGUL_VERSION_CODE=2 :app:lintStableNoAccessibilityRelease
 ```
 
-2026-12-28 문안 보완 전 전체 시험 3,563건 중 3,538건 통과, 단언 실패 9건, 파일 없음 예외 2건, 생략 14건으로 Gradle은 종료값 1을 반환했습니다. 당시 공개판 필수 3,538건은 모두 통과했습니다. 같은 시점의 lint는 번역 누락 오류 1,337건, 기타 오류 0건, 경고 959건, 힌트 63건입니다. 위 수치는 문의처를 추가하기 전의 기록입니다. 현재 소스의 비공개 후보에는 전용 문의처를 담은 한영 안내문이 포함됩니다.
+2026-12-28 문안 보완 전 전체 시험 3,563건 중 3,538건 통과, 단언 실패 9건, 파일 없음 예외 2건, 생략 14건으로 Gradle은 종료값 1을 반환했습니다. 당시 공개판 필수 3,538건은 모두 통과했습니다. 같은 시점의 lint는 번역 누락 오류 1,337건, 기타 오류 0건, 경고 959건, 힌트 63건입니다. 위 수치는 문의처를 추가하기 전의 기록입니다. 1.0.0 배포본에는 전용 문의처를 담은 한영 안내문이 포함됩니다.
 
 공개판 필수 판정은 전체 XML의 별도 집계입니다. 공개 트리에는 전용 집계 명령이 없습니다. `app/build/test-results/testStableNoAccessibilityDebugUnitTest/TEST-*.xml`의 클래스와 메서드, SDK별 접미사를 시험 선언과 대조합니다. 누락이나 중복이 없는지 확인한 뒤 아래 원본 의존 사례와 기존 생략의 **정확한 이름과 원인**을 대조하세요. 새 실패나 생략은 별도로 남겨야 합니다. 결과 수만 빼서 성공으로 보거나 시험 실행에서 제외하지 마세요.
 
@@ -154,13 +160,22 @@ python3 scripts/test_verify_kr_sbom.py -v
 
 ## 대응 소스와 배포
 
-서명 APK를 제공할 때는 같은 릴리스에서 해당 리비전의 대응 소스, 필요한 빌드 설정·래퍼·스크립트와 이용 조건을 함께 받을 수 있도록 안내합니다. APK와 소스 묶음의 버전·리비전·체크섬을 대조하세요. 공개 전에는 대표 아이콘의 제3자 권리와 대응 소스 범위, 개인정보 안내에 필요한 운영 정보를 확인합니다.
+[1.0.0 릴리스](https://github.com/chnpro/chagul/releases/tag/v1.0.0)에서 서명된 APK와 같은 버전의 [대응 소스 ZIP](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2-source.zip)을 제공합니다. 빌드 설정과 스크립트, 이용 조건이 들어 있습니다. 원본 리비전은 [v1.0.0](https://github.com/chnpro/chagul/tree/v1.0.0)입니다. 공개 후 기본 브랜치의 설치 안내를 수정했으므로 배포 당시 소스가 필요하면 대응 소스 ZIP을 받으세요.
+
+<details>
+<summary>파일 무결성 확인(선택) · Optional file verification</summary>
+
+다운로드한 파일의 SHA-256을 [SHA256SUMS](https://github.com/chnpro/chagul/releases/download/v1.0.0/SHA256SUMS)에서 같은 파일명의 값과 비교할 수 있습니다. 값이 다르면 해당 파일을 사용하지 마세요.
+
+You can compare each file’s SHA-256 with its entry in [SHA256SUMS](https://github.com/chnpro/chagul/releases/download/v1.0.0/SHA256SUMS). Do not use a file if the values differ.
+
+</details>
 
 ### 소스 묶음에서 확인할 수 있는 것
 
 - 앱 소스와 시험, 리소스, 래퍼, 버전 목록, 빌드 설정과 검사기를 포함합니다. 앱 빌드에 별도 개발 이력이나 개인 서명 자료는 필요하지 않습니다. 빌드 후 `assets/plektra-sbom.cdx.json` 항목을 APK 안에서 확인할 수 있습니다.
 - [이모지 생성 도구와 입력표](tools/emoji-policy/README.md)로 동봉된 호환성 표를 재생성할 수 있습니다. 더 앞 단계인 관측표 추출에는 별도 원자료와 도구가 필요합니다.
-- 앱 아이콘은 완성 PNG 20개와 Android 연결·색상 XML 5개로 구성됩니다. 제작 서체와 편집 원본은 포함하지 않습니다. 이 소스 묶음은 공개 전 검토용입니다.
+- 앱 아이콘은 완성 PNG 20개와 Android 연결·색상 XML 5개로 구성됩니다. 제작 서체와 편집 원본은 포함하지 않습니다. 대표 아이콘에 관한 제3자 권리와 편집 원본 제공 범위는 아래 이용 조건과 고지를 확인하세요.
 
 ## 출처, 기여와 이용 조건
 
