@@ -6,6 +6,8 @@ Android 10 이상 · Titan 2 Elite · `Chagul-1.0.0-code2.apk` · versionCode 2
 
 [설치 안내](#처음-설치하고-원래-키보드로-돌아가기) · [릴리스 노트](https://github.com/chnpro/chagul/releases/tag/v1.0.0) · [대응 소스 ZIP](https://github.com/chnpro/chagul/releases/download/v1.0.0/Chagul-1.0.0-code2-source.zip) · [English](#english-summary)
 
+챠글은 [Plektra](https://github.com/pkb-rocks/plektra)를 너무 쓰고 싶었던 한국인이 결국 직접 한글 입력 기능을 넣어 만든 Android 키보드입니다.
+
 Titan 2 Elite의 물리 키보드에서 두벌식 한글을 입력하고 영어로 전환할 수 있는 Android 키보드입니다. chnpro가 Plektra를 바탕으로 만든 독립 프로젝트입니다. 원 프로젝트나 기기 제조사의 공식 제품과는 별개입니다.
 
 [알려진 제한](#알려진-제한) · [문의와 문제 제보](#문의와-문제-제보) · [미서명 빌드](#개발-환경과-미서명-빌드)
@@ -57,6 +59,8 @@ Android 받아쓰기를 시작하면 시스템 인식기가 음성을 처리합�
 오류를 제보할 때는 앱 버전, Android 주 버전, 배열, 기능, 가상 예시로 설명한 재현 순서와 기대·실제 결과만 적어 주세요. 기기·계정·앱 식별자, 실제 입력문, 클립보드 내용, 비밀번호와 API 키, 화면 캡처, 백업 파일과 진단 원문은 보내지 마세요. 입력이 빠지거나 다른 앱이 열리면 재현을 반복하지 말고 원래 키보드로 돌아가세요.
 
 ## English summary
+
+Chagul is what happens when a Korean developer wants to use [Plektra](https://github.com/pkb-rocks/plektra) so badly they end up adding Korean input support themselves.
 
 Chagul 챠글 is an independent Android keyboard maintained by chnpro. It builds on Plektra and focuses on Korean two-set typing on the Titan 2 Elite. Version 1.0.0 (version code 2) supports Android 10 and later. It excludes the dedicated Clicks accessibility service. You can configure Double-tap Korean keys, Nav Mode, QuickLauncher and individual key actions.
 
